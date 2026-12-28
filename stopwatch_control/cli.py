@@ -11,6 +11,7 @@ from stopwatch_control.adapters.cli_hooks import handle_hook_payload
 from stopwatch_control.adapters.langgraph_adapter import HAS_LANGGRAPH
 from stopwatch_control.data import episodes_to_training_samples, load_stopwatch_v1_jsonl
 from stopwatch_control.evaluator import evaluate_halt_replay
+from stopwatch_control.profiler import DEFAULT_DEMO_TRACES, analyze_traces
 from stopwatch_control.trainer import HAS_TORCH, TrainConfig, train_counterfactual_monitor
 from stopwatch_control.universal_monitor import DEFAULT_UNIVERSAL_CHECKPOINT
 
@@ -20,16 +21,24 @@ def _cmd_info() -> None:
         json.dumps(
             {
                 "package": "stopwatch-control",
-                "version": "0.3.1",
-                "spec": "V5.1 (Audit-Remediated Pretrained 4-Head GRU + Cost-to-Harm Heuristic + Fixed-Bet Kelly-CACA)",
+                "version": "1.0.0",
+                "spec": "V1.0 (Neural Candidate Memory + Masked ABC + Bipartite Verify GNN + Offline IQL + Profiler)",
                 "torch_available": HAS_TORCH,
                 "langgraph_available": HAS_LANGGRAPH,
                 "pretrained_universal_bundled": DEFAULT_UNIVERSAL_CHECKPOINT.exists(),
-                "actions": ["CONTINUE", "HALT(sigma*)", "REDIRECT_<=1"],
+                "demo_traces_bundled": DEFAULT_DEMO_TRACES.exists(),
+                "actions": ["CONTINUE", "VERIFY", "HALT(sigma*)", "REDIRECT_<=1", "RESTART"],
             },
             indent=2,
         )
     )
+
+
+def _cmd_analyze(traces: str | None, demo: bool, price: str, trusted_grades: bool) -> None:
+    target = DEFAULT_DEMO_TRACES if demo else (Path(traces) if traces else DEFAULT_DEMO_TRACES)
+    use_trusted = True if demo else trusted_grades
+    report = analyze_traces(target, price=price, trusted_grades=use_trusted)
+    print(json.dumps(report, indent=2))
 
 
 def _cmd_train(traces: str, out: str, epochs: int) -> None:
@@ -133,6 +142,12 @@ def main() -> None:
     p_eval.add_argument("--workflow", default="auto", help="Workflow name ('auto', 'rag', 'swe', 'debate')")
     p_eval.add_argument("--artifact-mode", default="auto", help="Artifact mode ('auto', 'rag_answer', 'git_diff')")
 
+    p_an = sub.add_parser("analyze", help="Offline execution profiler for JSONL agent traces (zero API key)")
+    p_an.add_argument("traces", nargs="?", default=None, help="Path to JSONL trace file")
+    p_an.add_argument("--demo", action="store_true", help="Run on bundled zero-API-key demo_traces.jsonl")
+    p_an.add_argument("--price", default="default", help="Pricing catalog key")
+    p_an.add_argument("--trusted-grades", action="store_true", help="Report confirmed regressions/solves from trusted grades")
+
     args = parser.parse_args()
     if args.cmd == "info":
         _cmd_info()
@@ -144,6 +159,8 @@ def main() -> None:
         _cmd_train(args.traces, args.out, args.epochs)
     elif args.cmd == "eval":
         _cmd_eval(args.traces, args.budget_eps, args.checkpoint, args.workflow, args.artifact_mode)
+    elif args.cmd == "analyze":
+        _cmd_analyze(args.traces, args.demo, args.price, args.trusted_grades)
 
 
 if __name__ == "__main__":

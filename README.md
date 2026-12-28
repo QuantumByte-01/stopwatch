@@ -28,6 +28,34 @@ STOPWATCH helps AI agents recognize when they are done. Analyze agent execution 
 
 ---
 
+## Quickstart (Zero API Key)
+
+```bash
+git clone https://github.com/QuantumByte-01/stopwatch.git
+cd stopwatch
+pip install -e ".[neural,dev]"
+stopwatch info
+stopwatch analyze --demo           # Instant offline trace profiler on 3 bundled demo episodes
+python benchmarks/reproduce_demo.py  # Exercises v0.4 -> v1.0 modules end-to-end
+```
+
+---
+
+## v1.0 Architecture Stages
+
+| Stage | Module | What It Does |
+| :--- | :--- | :--- |
+| **v0.3.1** | `controller.py`, `data.py`, `certification.py`, `universal_monitor.py` | Anti-leakage baseline, policy-bound certificates, non-empty artifact gate, Cost-to-Harm stopping heuristic (`stopwatch_universal_v1.pt`). |
+| **v0.4** | `candidate_memory.py` | `NeuralCandidateMemory`: causal GRU + cross-attention over observable `CandidateSlot` history for retroactive historical checkpoint selection. |
+| **v0.5** | `masked_forecast.py` | `MultiHorizonComputeForecaster`: decomposes future value $C - A = (B - A) + (C - B)$ via `direct_ac`, `joint_abc`, and factorized `auxiliary_abc` + stop-gradient latent forecasting. |
+| **v0.6** | `verification_gnn.py` | `CandidateTestBipartiteGNN`: 2-layer Candidate×Test bipartite GNN + exact Bayesian Value of Information (`compute_test_voi`) driving `ControlAction.VERIFY`. |
+| **v0.7–v0.8** | `rl_policy.py` | `OfflineIQLController`: 5-action (`CONTINUE`, `VERIFY`, `COMMIT`, `REDIRECT`, `RESTART`) Implicit Q-Learning + AWR policy extraction (shadow-safe by default). |
+| **v0.9–v1.0** | `profiler.py`, `importers/termination_lag.py` | Zero-risk offline trace profiler (`stopwatch analyze`) and leak-free `musacim/termination-lag-trajectories` importer with strict issue-grouped splits. |
+
+See [MODEL_CARD.md](MODEL_CARD.md), [CITATION.cff](CITATION.cff), and [CONTRIBUTING.md](CONTRIBUTING.md).
+
+---
+
 ## Installation
 
 ```bash
@@ -121,7 +149,7 @@ Open `docs/index.html` and `docs/walkthrough.html` (or serve via `python -m http
 
 ## Running Tests
 
-Runs all 28 tests (18 core SDK tests + 10 independent audit regression checks):
+Runs all 33 tests (18 core SDK + 10 independent audit regressions + 5 v0.4–v1.0 neural stage tests):
 ```bash
 pytest
 ```

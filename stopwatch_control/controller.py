@@ -31,6 +31,8 @@ class ControllerConfig:
     min_step_for_halt: int = 2
     stage_b_audit_propensity: float = 0.25
     force_live_for_testing: bool = False  # if False, ships reference b in Stage A pre-certification
+    verify_enabled: bool = False
+    verify_voi_thresh: float = 0.02
 
 
 class StopwatchController:
@@ -155,7 +157,38 @@ class StopwatchController:
                 scores=scores,
             )
 
-        # Priority 2: REDIRECT_<=1 — Cache-Safe Livelock Recovery
+        # Priority 2: VERIFY — Discriminative Evidence Acquisition (v0.6)
+        if self.config.verify_enabled and self.ckpts.unique_hash_count >= 2:
+            verify_voi = float(scores.get("verify_voi", 0.0))
+            delta_rerank = float(scores.get("delta_rerank", 0.0))
+            delta_expand = float(scores.get("delta_expand", 0.0))
+            if verify_voi >= self.config.verify_voi_thresh and delta_rerank > delta_expand:
+                cand_steps = tuple(sorted({s.step_idx for s in self.ckpts.history if s.artifact_text.strip()}))
+                if not live_authorized:
+                    return ControlDecision(
+                        action=ControlAction.CONTINUE,
+                        step_idx=step.step_idx,
+                        verify_candidate_steps=cand_steps,
+                        audit_requested=True,
+                        audit_propensity=1.0,
+                        reason="STAGE_A_SHADOW_VERIFY_PROPOSAL",
+                        scores=scores,
+                        rerank_value=delta_rerank,
+                        expand_value=delta_expand,
+                    )
+                return ControlDecision(
+                    action=ControlAction.VERIFY,
+                    step_idx=step.step_idx,
+                    verify_candidate_steps=cand_steps,
+                    audit_requested=bool(self._rng.random() < self.config.stage_b_audit_propensity),
+                    audit_propensity=self.config.stage_b_audit_propensity,
+                    reason="CERTIFIED_DISCRIMINATIVE_VERIFY",
+                    scores=scores,
+                    rerank_value=delta_rerank,
+                    expand_value=delta_expand,
+                )
+
+        # Priority 3: REDIRECT_<=1 — Cache-Safe Livelock Recovery
         proposes_redirect = (
             self.config.allow_redirect
             and self._redirects_used < self.config.max_redirects_per_episode

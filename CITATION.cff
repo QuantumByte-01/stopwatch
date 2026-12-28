@@ -1,0 +1,19 @@
+cff-version: 1.2.0
+message: "If you use STOPWATCH in your research or software, please cite it using this metadata."
+title: "STOPWATCH: Learning When to Generate, Verify, and Commit in Autonomous Language Agents"
+type: software
+authors:
+  - family-names: "R"
+    given-names: "Swastik"
+repository-code: "https://github.com/QuantumByte-01/stopwatch"
+url: "https://quantumbyte-01.github.io/stopwatch/"
+license: MIT
+version: "1.0.0"
+date-released: "2026-12-28"
+keywords:
+  - llm-agents
+  - compute-allocation
+  - checkpoint-selection
+  - verification-acquisition
+  - offline-rl
+  - risk-control

@@ -14,8 +14,10 @@ from typing import Any, Dict, List, Optional, Tuple
 
 class ControlAction(str, Enum):
     CONTINUE = "CONTINUE"
+    VERIFY = "VERIFY"
     HALT = "HALT"
     REDIRECT = "REDIRECT"
+    RESTART = "RESTART"
 
 
 class RedirectMode(str, Enum):
@@ -122,6 +124,11 @@ class ControlDecision:
     audit_propensity: float = 1.0
     reason: str = ""
     scores: Dict[str, float] = field(default_factory=dict)
+    verify_test_id: Optional[str] = None
+    verify_candidate_steps: Tuple[int, ...] = ()
+    selected_candidate_prob: Optional[float] = None
+    rerank_value: Optional[float] = None
+    expand_value: Optional[float] = None
 
 
 def normalize_artifact(text: str, mode: str = "git_diff") -> str:
@@ -223,12 +230,17 @@ class CheckpointRingBuffer:
                 break
         return streak
 
-    def best_checkpoint(self) -> Optional[StateSnapshot]:
-        """Select highest-value snapshot: verified_pass first, then quality_score, then latest."""
+    def best_checkpoint(self, neural_scores: Optional[Dict[int, float]] = None) -> Optional[StateSnapshot]:
+        """Select highest-value snapshot: verified_pass first, then neural score (or quality_score), then latest."""
         nonempty = [s for s in self._snapshots if s.artifact_text.strip()]
         pool = nonempty if nonempty else self._snapshots
         if not pool:
             return None
+        if neural_scores is not None:
+            return max(
+                pool,
+                key=lambda s: (int(s.verified_pass), float(neural_scores.get(s.step_idx, s.quality_score)), s.step_idx),
+            )
         return max(pool, key=lambda s: (int(s.verified_pass), s.quality_score, s.step_idx))
 
     @property

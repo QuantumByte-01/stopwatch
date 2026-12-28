@@ -27,6 +27,30 @@ from stopwatch_control.controller import ControllerConfig, StopwatchController
 from stopwatch_control.evaluator import evaluate_halt_replay, within_task_stratified_auroc
 from stopwatch_control.meter import OwnCacheTokenMeter, PriceVector, resolve_price_vector
 from stopwatch_control.monitors import MonitorPrediction, SpectralLivelockTracker, Tier0BehavioralMonitor
+from stopwatch_control.candidate_memory import (
+    CandidateSlot,
+    NeuralCandidateMemory,
+    NeuralCheckpointSelectorRuntime,
+    checkpoint_selector_loss,
+)
+from stopwatch_control.masked_forecast import (
+    ABCState,
+    MultiHorizonComputeForecaster,
+    build_masked_abc_targets,
+    summarize_abc_distribution,
+)
+from stopwatch_control.profiler import DEFAULT_DEMO_TRACES, analyze_traces, load_demo_report
+from stopwatch_control.rl_policy import (
+    ACTION_SPACE,
+    OfflineIQLController,
+    compute_terminal_utility,
+)
+from stopwatch_control.verification_gnn import (
+    CandidateTestBipartiteGNN,
+    CandidateTestMatrix,
+    compute_test_voi,
+    recommend_verify_test,
+)
 from stopwatch_control.universal_monitor import (
     DEFAULT_UNIVERSAL_CHECKPOINT,
     UniversalNeuralMonitor,
@@ -136,6 +160,24 @@ __all__ = [
     "cost_to_harm_score",
     "bayes_cost_to_harm_score",
     "clopper_pearson_ucb",
+    "CandidateSlot",
+    "NeuralCandidateMemory",
+    "NeuralCheckpointSelectorRuntime",
+    "checkpoint_selector_loss",
+    "ABCState",
+    "MultiHorizonComputeForecaster",
+    "build_masked_abc_targets",
+    "summarize_abc_distribution",
+    "CandidateTestMatrix",
+    "CandidateTestBipartiteGNN",
+    "compute_test_voi",
+    "recommend_verify_test",
+    "ACTION_SPACE",
+    "OfflineIQLController",
+    "compute_terminal_utility",
+    "DEFAULT_DEMO_TRACES",
+    "analyze_traces",
+    "load_demo_report",
     "StagedCertifier",
     "WorkflowStateStore",
     "compute_split_tree_aipw",

@@ -32,6 +32,7 @@ from stopwatch_control.universal_monitor import (
     UniversalNeuralMonitor,
     bayes_cost_to_harm_score,
     clopper_pearson_ucb,
+    cost_to_harm_score,
 )
 from stopwatch_control.schema import (
     ActionRecord,
@@ -65,8 +66,21 @@ def wrap(
 ) -> Any:
     """Polymorphic drop-in entry point: stopwatch.wrap(agent, ...)."""
     state_store = WorkflowStateStore(store)
-    wkey = state_store.make_key(workflow_name, base_model)
-    cert = state_store.load(wkey) or StagedCertifier(eps=budget_eps, alpha=alpha, n_candidates=1, u_max=1.0)
+    ckpt_id = str(checkpoint_path) if checkpoint_path is not None else "tier0"
+    policy_sig = (
+        f"v0.3.1|eps={budget_eps:.6f}|alpha={alpha:.6f}|"
+        f"redir={int(allow_redirect)}|art={artifact_mode}|ckpt={ckpt_id}"
+    )
+    wkey = state_store.make_key(workflow_name, base_model, policy_sig=policy_sig)
+    loaded_cert = state_store.load(wkey)
+    if (
+        loaded_cert is not None
+        and abs(loaded_cert.eps - budget_eps) <= 1e-12
+        and abs(loaded_cert.alpha - alpha) <= 1e-12
+    ):
+        cert = loaded_cert
+    else:
+        cert = StagedCertifier(eps=budget_eps, alpha=alpha, n_candidates=1, u_max=1.0)
 
     monitor = None
     if checkpoint_path == "pretrained":
@@ -119,6 +133,7 @@ __all__ = [
     "MonitorPrediction",
     "UniversalNeuralMonitor",
     "DEFAULT_UNIVERSAL_CHECKPOINT",
+    "cost_to_harm_score",
     "bayes_cost_to_harm_score",
     "clopper_pearson_ucb",
     "StagedCertifier",

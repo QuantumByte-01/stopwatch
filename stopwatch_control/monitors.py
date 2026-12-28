@@ -29,6 +29,8 @@ class MonitorPrediction:
     template: FailureTemplate      # Structured deterministic redirect template
     evidence_steps: Tuple[int, ...] = ()
     structural_halt_ready: bool = False
+    cost_to_harm_score: Optional[float] = None
+    cost_to_harm_thresh: Optional[float] = None
 
 
 def _token_jaccard(a: str, b: str) -> float:
@@ -157,10 +159,11 @@ class Tier0BehavioralMonitor:
         out_tok = max(step.cost.output_tok, 1)
         cache_hit_frac = step.cost.cached_read_tok / in_tok
 
+        budget_frac = float(step.step_idx) / float(step.max_steps) if step.max_steps > 0 else 0.0
         feats = np.array(
             [
                 float(step.step_idx),
-                float(step.step_idx) / max(float(step.max_steps), 1.0),
+                budget_frac,
                 float(self._cum_tokens),
                 float(step.cost.output_tok),
                 adj_act_ov,
@@ -207,7 +210,7 @@ class Tier0BehavioralMonitor:
         p_correct = 0.96 if test_pass_quiescent else (0.90 if exact_stable_rag else (0.55 if has_draft else 0.15))
         exp_gain = 0.02 if structural_halt else max(0.05, 0.60 * (1.0 - loop_signal))
         redir_adv = max(0.0, loop_signal - 0.55) * (1.0 - p_correct)
-        rem_steps = max(step.max_steps - step.step_idx, 1)
+        rem_steps = max(step.max_steps - step.step_idx, 1) if step.max_steps > 0 else 1
         est_rem_usd = rem_steps * max(step.cost.step_usd, 0.01)
 
         if step.workflow == "rag" and adj_obs_ov > 0.75:

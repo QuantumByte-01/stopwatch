@@ -1,8 +1,8 @@
-"""Production Universal Pretrained Trajectory Monitor (STOPWATCH v0.3.0).
+"""Production Universal Pretrained Trajectory Monitor (STOPWATCH v0.3.1).
 
-Implements the winning 252K-parameter 4-head GRU architecture (`GRU_4Head_BT_BayesCostHarm`)
-trained with Within-Task Bradley-Terry deconfounding across multi-domain agent workflows,
-plus the Bayes-Optimal Cost-to-Harm stopping index and Clopper-Pearson UCB calibration.
+Implements the 252K-parameter 4-head GRU architecture (`GRU_4Head_BT_CostHarm`)
+trained with Within-Task Bradley-Terry ranking loss across multi-domain agent workflows,
+plus the Cost-to-Harm stopping heuristic and Clopper-Pearson UCB calibration.
 """
 
 from __future__ import annotations
@@ -29,15 +29,19 @@ except Exception:
 DEFAULT_UNIVERSAL_CHECKPOINT = Path(__file__).resolve().parent / "assets" / "stopwatch_universal_v1.pt"
 
 
-def bayes_cost_to_harm_score(
+def cost_to_harm_score(
     p_waste: float,
     p_harm: float,
     c_rem_usd: float,
     gamma: float = 0.02,
 ) -> float:
-    """Bayes-Optimal Cost-to-Harm Stopping Index: p_waste * log(1 + C_rem / (p_harm + gamma))."""
+    """Cost-to-Harm Stopping Heuristic: p_waste * log(1 + C_rem / (p_harm + gamma))."""
     ratio = max(c_rem_usd, 1e-5) / (min(max(p_harm, 0.0), 1.0) + max(gamma, 1e-4))
     return float(min(max(p_waste, 0.0), 1.0) * math.log1p(ratio))
+
+
+# Backwards-compatible alias
+bayes_cost_to_harm_score = cost_to_harm_score
 
 
 def clopper_pearson_ucb(k_err: int, n_cal: int, delta: float = 0.25) -> float:
@@ -138,9 +142,11 @@ class UniversalNeuralMonitor:
             raise FileNotFoundError(f"Universal checkpoint not found at {ckpt_p}")
 
         payload = torch.load(ckpt_p, map_location="cpu", weights_only=False)
-        self.arch = str(payload.get("arch", "GRU_4Head_BT_BayesCostHarm"))
+        self.arch = str(payload.get("arch", "GRU_4Head_BT_CostHarm"))
         self.f_mean = np.asarray(payload["f_mean"], dtype=np.float32)
-        self.f_std = np.asarray(payload["f_std"], dtype=np.float32)
+        raw_std = np.asarray(payload["f_std"], dtype=np.float32)
+        # Protect constant / near-constant training columns from catastrophic z-score blow-up
+        self.f_std = np.where(raw_std < 1e-2, 1.0, raw_std).astype(np.float32)
         self.calibrated_thresholds: Dict[str, float] = dict(payload.get("calibrated_thresholds_003", {}))
         self.gamma = float(gamma)
 
@@ -226,7 +232,7 @@ class UniversalNeuralMonitor:
 
         tot_in = max(step.cost.uncached_write_tok + step.cost.cached_read_tok, 1)
         cache_ratio = float(step.cost.cached_read_tok) / float(tot_in)
-        budget_frac = float(step.step_idx) / float(max(step.max_steps, 1))
+        budget_frac = float(step.step_idx) / float(step.max_steps) if step.max_steps > 0 else 0.0
 
         feat = np.array(
             [
@@ -273,7 +279,7 @@ class UniversalNeuralMonitor:
 
         with torch.no_grad():
             embs_t = torch.tensor(np.stack(self._embs)[None, :, :], dtype=torch.float32)
-            sc_arr = (np.stack(self._feats) - self.f_mean) / self.f_std
+            sc_arr = np.clip((np.stack(self._feats) - self.f_mean) / self.f_std, -10.0, 10.0)
             sc_t = torch.tensor(sc_arr[None, :, :], dtype=torch.float32)
             lw, lh, lcr, lck = self.model(embs_t, sc_t)
             p_waste = float(torch.sigmoid(lw[0, -1]).item())
@@ -281,7 +287,8 @@ class UniversalNeuralMonitor:
             c_rem = float(max(np.expm1(lcr[0, -1].item()) / 1000.0, 1e-5))
             p_ckpt = float(torch.sigmoid(lck[0, -1]).item())
 
-        b_score = bayes_cost_to_harm_score(p_waste, p_harm, c_rem, gamma=self.gamma)
+        b_score = cost_to_harm_score(p_waste, p_harm, c_rem, gamma=self.gamma)
+        wf_thresh = self.calibrated_thresholds.get(step.workflow)
         livelock = float(min(1.0, max(emb_lag1, emb_lag2, emb_lag3) * (0.5 + 0.5 * has_err)))
         tmpl = (
             FailureTemplate.REPEATED_FAILED_HYPOTHESIS
@@ -293,9 +300,13 @@ class UniversalNeuralMonitor:
             "p_harm": p_harm,
             "c_rem_usd": c_rem,
             "p_ckpt": p_ckpt,
+            "cost_to_harm": b_score,
             "bayes_cost_to_harm": b_score,
+            "workflow_thresh": wf_thresh,
         }
 
+        # Never bypass harm checks using unverified draft repetition
+        verified_structural_halt = bool(step.status.tests_passed is True and bool(nd) and self._streak >= 2)
         return MonitorPrediction(
             p_correct_halt=p_waste,
             expected_gain_continue=p_harm,
@@ -305,5 +316,7 @@ class UniversalNeuralMonitor:
             pred_sigma=float(min(1.0, max(0.05, 1.0 - abs(p_waste - 0.5) * 2.0))),
             template=tmpl,
             evidence_steps=(step.step_idx,),
-            structural_halt_ready=bool(self._streak >= 2 and has_err < 0.5),
+            structural_halt_ready=verified_structural_halt,
+            cost_to_harm_score=b_score,
+            cost_to_harm_thresh=wf_thresh,
         )

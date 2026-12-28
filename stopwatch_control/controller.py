@@ -93,24 +93,41 @@ class StopwatchController:
             "redirect_advantage": pred.redirect_advantage,
             "est_rem_cost_usd": pred.est_rem_cost_usd,
         }
+        if pred.cost_to_harm_score is not None:
+            scores["cost_to_harm_score"] = pred.cost_to_harm_score
 
         live_authorized = self._is_certified_live()
 
-        # Priority 1: HALT(sigma_star) — Epistemic Sufficiency / Structural Milestone
+        # Priority 1: HALT(sigma_star) — Epistemic Sufficiency / Verified Structural Milestone
+        best = self.ckpts.best_checkpoint()
+        commit_step = best.step_idx if best else step.step_idx
+        commit_art = best.artifact_text if best else step.draft_output
+        has_eligible_artifact = bool((commit_art or "").strip())
+        verified_pass_present = bool(best is not None and best.verified_pass)
+
+        # Same risk & eligibility gate for every route to HALT (no unverified harm bypass)
+        harm_thresh = 1.0 - self.config.halt_sufficiency_thresh
+        harm_safe = pred.expected_gain_continue <= harm_thresh
+        not_high_harm = verified_pass_present or (pred.expected_gain_continue < 0.50)
+
+        if pred.cost_to_harm_score is not None and pred.cost_to_harm_thresh is not None:
+            score_halt = (
+                pred.cost_to_harm_score >= pred.cost_to_harm_thresh
+                and pred.expected_gain_continue <= max(0.25, harm_thresh)
+            )
+        else:
+            score_halt = pred.p_correct_halt >= self.config.halt_sufficiency_thresh and harm_safe
+
         proposes_halt = (
-            step.step_idx >= self.config.min_step_for_halt
+            has_eligible_artifact
+            and not_high_harm
+            and step.step_idx >= self.config.min_step_for_halt
             and (
-                pred.structural_halt_ready
-                or (
-                    pred.p_correct_halt >= self.config.halt_sufficiency_thresh
-                    and pred.expected_gain_continue <= (1.0 - self.config.halt_sufficiency_thresh)
-                )
+                score_halt
+                or (pred.structural_halt_ready and (verified_pass_present or harm_safe))
             )
         )
         if proposes_halt:
-            best = self.ckpts.best_checkpoint()
-            commit_step = best.step_idx if best else step.step_idx
-            commit_art = best.artifact_text if best else step.draft_output
 
             if not live_authorized:
                 # Stage A: ship unchanged reference b (p1 = 1.0, zero extra LLM continuation tokens)

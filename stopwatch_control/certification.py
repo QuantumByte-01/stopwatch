@@ -339,8 +339,8 @@ class WorkflowStateStore:
         self._conn.commit()
 
     @staticmethod
-    def make_key(framework: str, base_model: str, tool_schema: str = "") -> str:
-        raw = f"{framework}|{base_model}|{tool_schema}"
+    def make_key(framework: str, base_model: str, tool_schema: str = "", policy_sig: str = "") -> str:
+        raw = f"{framework}|{base_model}|{tool_schema}|{policy_sig}"
         return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
 
     def save(self, workflow_key: str, certifier: StagedCertifier) -> None:

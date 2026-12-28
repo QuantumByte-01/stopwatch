@@ -20,8 +20,8 @@ def _cmd_info() -> None:
         json.dumps(
             {
                 "package": "stopwatch-control",
-                "version": "0.3.0",
-                "spec": "V5 (Pretrained Universal 4-Head GRU + Bayes Cost-to-Harm + Fixed-Bet Kelly-CACA + EVSI)",
+                "version": "0.3.1",
+                "spec": "V5.1 (Audit-Remediated Pretrained 4-Head GRU + Cost-to-Harm Heuristic + Fixed-Bet Kelly-CACA)",
                 "torch_available": HAS_TORCH,
                 "langgraph_available": HAS_LANGGRAPH,
                 "pretrained_universal_bundled": DEFAULT_UNIVERSAL_CHECKPOINT.exists(),
@@ -43,17 +43,40 @@ def _cmd_train(traces: str, out: str, epochs: int) -> None:
     print(json.dumps({"trained_episodes": len(eps), "saved_to": out, "metrics": metrics}, indent=2))
 
 
-def _cmd_eval(traces: str, budget_eps: float, checkpoint: str | None) -> None:
+def _cmd_eval(
+    traces: str,
+    budget_eps: float,
+    checkpoint: str | None,
+    workflow: str = "auto",
+    artifact_mode: str = "auto",
+) -> None:
     import stopwatch_control as sw
 
-    eps = load_stopwatch_v1_jsonl(Path(traces), workflow="custom")
+    eps = load_stopwatch_v1_jsonl(Path(traces), workflow=workflow)
+    if artifact_mode == "auto":
+        art_mode = "git_diff" if (eps and eps[0].workflow == "swe") else "rag_answer"
+    else:
+        art_mode = artifact_mode
     ctrl = sw.wrap(
         budget_eps=budget_eps,
+        artifact_mode=art_mode,
         checkpoint_path=checkpoint,
         force_live_for_testing=True,
     )
     res = evaluate_halt_replay(eps, ctrl)
-    print(json.dumps({"evaluated_episodes": len(eps), "budget_eps": budget_eps, "replay": res}, indent=2))
+    print(
+        json.dumps(
+            {
+                "evaluated_episodes": len(eps),
+                "budget_eps": budget_eps,
+                "workflow": eps[0].workflow if eps else workflow,
+                "artifact_mode": art_mode,
+                "mode": "simulated_live_replay",
+                "replay": res,
+            },
+            indent=2,
+        )
+    )
 
 
 def _cmd_hook(event: str, db: str) -> None:
@@ -107,6 +130,8 @@ def main() -> None:
     p_eval.add_argument("--traces", required=True, help="Path to JSONL trace file")
     p_eval.add_argument("--budget-eps", type=float, default=0.03)
     p_eval.add_argument("--checkpoint", default=None, help="Path to checkpoint or 'pretrained'")
+    p_eval.add_argument("--workflow", default="auto", help="Workflow name ('auto', 'rag', 'swe', 'debate')")
+    p_eval.add_argument("--artifact-mode", default="auto", help="Artifact mode ('auto', 'rag_answer', 'git_diff')")
 
     args = parser.parse_args()
     if args.cmd == "info":
@@ -118,7 +143,7 @@ def main() -> None:
     elif args.cmd == "train":
         _cmd_train(args.traces, args.out, args.epochs)
     elif args.cmd == "eval":
-        _cmd_eval(args.traces, args.budget_eps, args.checkpoint)
+        _cmd_eval(args.traces, args.budget_eps, args.checkpoint, args.workflow, args.artifact_mode)
 
 
 if __name__ == "__main__":

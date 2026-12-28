@@ -103,9 +103,11 @@ class TrainConfig:
 
 
 def _group_samples_by_episode(samples: Sequence[CounterfactualStepSample]) -> List[List[int]]:
+    """Group strictly by episode_id (falling back to task_id only when episode_id is empty)."""
     by_ep: Dict[str, List[int]] = {}
     for idx, s in enumerate(samples):
-        by_ep.setdefault(s.task_id, []).append(idx)
+        key = s.episode_id if s.episode_id else s.task_id
+        by_ep.setdefault(key, []).append(idx)
     return list(by_ep.values())
 
 
@@ -129,10 +131,11 @@ def train_counterfactual_monitor(
     texts = [s.text_summary for s in samples]
     embs_np = encoder.encode(texts)
     scals_np = np.stack([s.scalars for s in samples], axis=0).astype(np.float32)
-    # Standardize scalars robustly
+    # Standardize scalars robustly (protect constant/near-constant columns + clip z-scores)
     s_mean = scals_np.mean(axis=0)
-    s_std = np.where(scals_np.std(axis=0) > 1e-6, scals_np.std(axis=0), 1.0)
-    scals_norm = (scals_np - s_mean) / s_std
+    raw_std = scals_np.std(axis=0)
+    s_std = np.where(raw_std > 1e-2, raw_std, 1.0)
+    scals_norm = np.clip((scals_np - s_mean) / s_std, -10.0, 10.0)
 
     y_out_np = np.stack([[s.y_halt, s.y_continue] for s in samples], axis=0).astype(np.float32)
     adv_np = np.array([s.obs_adv_redir for s in samples], dtype=np.float32)
@@ -234,8 +237,9 @@ def distill_teacher_to_student(
     s_embs = s_enc.encode(texts)
     scals = np.stack([s.scalars for s in samples], axis=0).astype(np.float32)
     s_mean = scals.mean(axis=0)
-    s_std = np.where(scals.std(axis=0) > 1e-6, scals.std(axis=0), 1.0)
-    scals_n = (scals - s_mean) / s_std
+    raw_std = scals.std(axis=0)
+    s_std = np.where(raw_std > 1e-2, raw_std, 1.0)
+    scals_n = np.clip((scals - s_mean) / s_std, -10.0, 10.0)
 
     ep_groups = _group_samples_by_episode(samples)
     student = CounterfactualTemporalMonitor(
@@ -347,14 +351,35 @@ class NeuralMonitorWrapper:
         self._h_prev = None
 
     def predict(self, step: AgentStep, ckpts: CheckpointRingBuffer) -> MonitorPrediction:
-        base_pred = self.tier0.predict(step, ckpts)
-        # Re-extract normalized 17 scalars from last recorded step cleanly
-        feats = np.zeros(self.scalar_dim, dtype=np.float32)
-        feats[0] = float(step.step_idx)
-        feats[1] = float(step.step_idx) / max(float(step.max_steps), 1.0)
-        feats[8] = float(ckpts.consecutive_identical_streak())
-        feats[13] = float(int(bool(step.draft_output.strip())))
-        scals_n = (feats - self.s_mean) / self.s_std
+        # Full 17-feature train/serve parity: extract identical vector before updating history
+        # Copy Tier0 state counters cleanly via a single extract_17_scalars pass inside predict
+        feats_full = self.tier0.extract_17_scalars(step, ckpts).astype(np.float32)
+        if self.scalar_dim <= len(feats_full):
+            feats = feats_full[: self.scalar_dim]
+        else:
+            feats = np.zeros(self.scalar_dim, dtype=np.float32)
+            feats[: len(feats_full)] = feats_full
+
+        safe_std = np.where(self.s_std > 1e-2, self.s_std, 1.0)
+        scals_n = np.clip((feats - self.s_mean) / safe_std, -10.0, 10.0)
+
+        # Compute base Tier0 structural/loop signals from the extracted 17 scalars
+        streak = int(feats_full[8])
+        adj_act_ov = float(feats_full[4])
+        adj_obs_ov = float(feats_full[5])
+        lag2_match = float(feats_full[6])
+        err_streak = int(feats_full[10])
+        has_draft = bool(feats_full[13] > 0.5)
+        test_pass_quiescent = bool(step.status.tests_passed is True and has_draft and streak >= self.tier0.quiescence_k)
+        exact_stable_rag = bool(step.workflow == "rag" and has_draft and streak >= self.tier0.quiescence_k)
+        structural_halt = test_pass_quiescent or exact_stable_rag
+        base_loop_risk = float(np.clip(max(
+            0.95 if err_streak >= 3 else 0.0,
+            0.90 if (lag2_match > 0.5 and adj_obs_ov > 0.70) else 0.0,
+            0.85 if (adj_act_ov > 0.85 and adj_obs_ov > 0.85) else 0.0,
+            min(0.80, 0.25 * err_streak + 0.35 * adj_obs_ov),
+        ), 0.0, 1.0))
+        ev_steps = tuple(s.step_idx for s in self.tier0._history[-3:])
 
         emb = self.encoder.encode([format_step_for_encoder(step)])[0]
         lv = self.livelock.update(emb, emb, emb)
@@ -372,17 +397,17 @@ class NeuralMonitorWrapper:
         p_halt = float(probs[0])
         p_cont = float(probs[1])
         exp_gain = max(0.0, p_cont - p_halt)
-        loop_risk = max(base_pred.loop_risk, float(lv["lag2_sim"]), float(lv["top_eig_conc"]) if step.step_idx >= 3 else 0.0)
+        loop_risk = max(base_loop_risk, float(lv["lag2_sim"]), float(lv["top_eig_conc"]) if step.step_idx >= 3 else 0.0)
         tmpls = list(FailureTemplate)
 
         return MonitorPrediction(
-            p_correct_halt=max(p_halt, base_pred.p_correct_halt if base_pred.structural_halt_ready else 0.0),
-            expected_gain_continue=min(exp_gain, base_pred.expected_gain_continue) if base_pred.structural_halt_ready else exp_gain,
+            p_correct_halt=max(p_halt, 0.96 if test_pass_quiescent else (0.90 if exact_stable_rag else 0.0)),
+            expected_gain_continue=min(exp_gain, 0.02) if structural_halt else exp_gain,
             loop_risk=float(np.clip(loop_risk, 0.0, 1.0)),
             redirect_advantage=max(0.0, adv),
             est_rem_cost_usd=max(cost_cont, 1e-4),
             pred_sigma=sigma,
             template=tmpls[tmpl_idx],
-            evidence_steps=base_pred.evidence_steps,
-            structural_halt_ready=base_pred.structural_halt_ready,
+            evidence_steps=ev_steps,
+            structural_halt_ready=structural_halt,
         )

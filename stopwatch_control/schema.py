@@ -1,0 +1,236 @@
+"""Normalized AgentStep schema, checkpoints, and 3-action control decisions."""
+
+from __future__ import annotations
+
+import hashlib
+import re
+import subprocess
+import tempfile
+from dataclasses import dataclass, field
+from enum import Enum
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+
+class ControlAction(str, Enum):
+    CONTINUE = "CONTINUE"
+    HALT = "HALT"
+    REDIRECT = "REDIRECT"
+
+
+class RedirectMode(str, Enum):
+    APPEND_TAIL = "APPEND_TAIL_REDIRECT"
+    CACHED_BASE_OVERLAY = "CACHED_BASE_OVERLAY_RESTART"
+
+
+class FailureTemplate(str, Enum):
+    REPEATED_FAILED_HYPOTHESIS = "REPEATED_FAILED_HYPOTHESIS"
+    REDUNDANT_SEARCH = "REDUNDANT_SEARCH"
+    CONTEXT_OVERLOAD = "CONTEXT_OVERLOAD"
+    VERIFICATION_LOOP = "VERIFICATION_LOOP"
+
+
+TEMPLATE_NUDGES: Dict[FailureTemplate, str] = {
+    FailureTemplate.REPEATED_FAILED_HYPOTHESIS: (
+        "[STOPWATCH REDIRECT] You repeated an unsuccessful hypothesis across steps {steps}. "
+        "Do not repeat the same edit/command. State the root cause briefly and test a distinct hypothesis."
+    ),
+    FailureTemplate.REDUNDANT_SEARCH: (
+        "[STOPWATCH REDIRECT] Recent retrieval steps {steps} returned redundant evidence. "
+        "Synthesize what is established, identify the single missing fact, and query a different entity or source."
+    ),
+    FailureTemplate.CONTEXT_OVERLOAD: (
+        "[STOPWATCH REDIRECT] Context is saturated after steps {steps}. "
+        "Focus strictly on the pinned verified state and remaining failing check."
+    ),
+    FailureTemplate.VERIFICATION_LOOP: (
+        "[STOPWATCH REDIRECT] Verification has stabilized across steps {steps}. "
+        "Finalize and commit the verified artifact without further redundant checks."
+    ),
+}
+
+
+@dataclass(frozen=True)
+class ActionRecord:
+    tool_name: str
+    args_text: str = ""
+    thought_text: str = ""
+
+
+@dataclass(frozen=True)
+class ObsRecord:
+    text: str
+    is_error: bool = False
+    exit_code: Optional[int] = None
+
+
+@dataclass(frozen=True)
+class StateSnapshot:
+    step_idx: int
+    artifact_text: str
+    artifact_hash: str
+    verified_pass: bool = False
+    quality_score: float = 0.0
+    metadata: Dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class StatusVector:
+    exit_code: int = 0
+    is_error: bool = False
+    tests_passed: Optional[bool] = None
+    modified_files: int = 0
+    has_nonempty_draft: bool = False
+    extra: Dict[str, float] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class PriceLedger:
+    uncached_write_tok: int = 0
+    cached_read_tok: int = 0
+    output_tok: int = 0
+    step_usd: float = 0.0
+    latency_ms: float = 0.0
+
+
+@dataclass(frozen=True)
+class AgentStep:
+    task_id: str
+    workflow: str  # "swe" | "rag" | "debate" | custom
+    goal: str
+    step_idx: int
+    max_steps: int
+    action: ActionRecord
+    observation: ObsRecord
+    draft_output: str = ""
+    status: StatusVector = field(default_factory=StatusVector)
+    cost: PriceLedger = field(default_factory=PriceLedger)
+    artifact_mode: str = "git_diff"
+
+
+@dataclass(frozen=True)
+class ControlDecision:
+    action: ControlAction
+    step_idx: int
+    commit_step_idx: Optional[int] = None
+    commit_artifact: Optional[str] = None
+    redirect_mode: Optional[RedirectMode] = None
+    redirect_template: Optional[FailureTemplate] = None
+    redirect_message: Optional[str] = None
+    evidence_steps: Tuple[int, ...] = ()
+    audit_requested: bool = False
+    audit_propensity: float = 1.0
+    reason: str = ""
+    scores: Dict[str, float] = field(default_factory=dict)
+
+
+def normalize_artifact(text: str, mode: str = "git_diff") -> str:
+    """Deterministic artifact normalization for exact one-sided concordance hashing."""
+    s = text.replace("\r\n", "\n").strip()
+    if mode == "rag_answer":
+        s = re.sub(r"\s+", " ", s.lower())
+    return s
+
+
+def artifact_sha256(text: str, mode: str = "git_diff") -> str:
+    return hashlib.sha256(normalize_artifact(text, mode=mode).encode("utf-8")).hexdigest()
+
+
+def stage_a_concordance_check(halt_artifact: str, terminal_artifact: str, mode: str = "git_diff") -> Optional[int]:
+    """Exact one-sided concordance identity: identical normalized artifacts => Z_i == 0."""
+    if artifact_sha256(halt_artifact, mode=mode) == artifact_sha256(terminal_artifact, mode=mode):
+        return 0
+    return None
+
+
+def snapshot_git_diff_non_mutating(repo_dir: str | Path) -> str:
+    """Capture unified git diff against HEAD using a temporary GIT_INDEX_FILE (zero repo mutation)."""
+    repo = Path(repo_dir)
+    with tempfile.NamedTemporaryFile(prefix="stopwatch_idx_", delete=False) as tf:
+        tmp_idx = Path(tf.name)
+    try:
+        tmp_idx.unlink(missing_ok=True)
+        env = {"GIT_INDEX_FILE": str(tmp_idx)}
+        subprocess.run(
+            ["git", "-C", str(repo), "read-tree", "HEAD"],
+            env=env,
+            check=True,
+            capture_output=True,
+        )
+        subprocess.run(
+            ["git", "-C", str(repo), "add", "-A"],
+            env=env,
+            check=True,
+            capture_output=True,
+        )
+        res = subprocess.run(
+            ["git", "-C", str(repo), "diff", "--cached", "HEAD"],
+            env=env,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        return res.stdout
+    finally:
+        tmp_idx.unlink(missing_ok=True)
+
+
+class CheckpointRingBuffer:
+    """Tracks recorded intermediate artifacts and selects best checkpoint sigma* <= t."""
+
+    def __init__(self, artifact_mode: str = "git_diff", max_size: int = 128) -> None:
+        self.artifact_mode = artifact_mode
+        self.max_size = max_size
+        self._snapshots: List[StateSnapshot] = []
+        self._seen_hashes: Dict[str, int] = {}
+
+    def record(
+        self,
+        step_idx: int,
+        artifact_text: str,
+        verified_pass: bool = False,
+        quality_score: float = 0.0,
+        metadata: Optional[Dict[str, Any]] = None,
+    ) -> StateSnapshot:
+        h = artifact_sha256(artifact_text, mode=self.artifact_mode)
+        snap = StateSnapshot(
+            step_idx=step_idx,
+            artifact_text=artifact_text,
+            artifact_hash=h,
+            verified_pass=verified_pass,
+            quality_score=quality_score,
+            metadata=dict(metadata or {}),
+        )
+        self._snapshots.append(snap)
+        self._seen_hashes[h] = self._seen_hashes.get(h, 0) + 1
+        if len(self._snapshots) > self.max_size:
+            self._snapshots.pop(0)
+        return snap
+
+    @property
+    def unique_hash_count(self) -> int:
+        return len(self._seen_hashes)
+
+    def consecutive_identical_streak(self) -> int:
+        if not self._snapshots:
+            return 0
+        last_h = self._snapshots[-1].artifact_hash
+        streak = 0
+        for s in reversed(self._snapshots):
+            if s.artifact_hash == last_h:
+                streak += 1
+            else:
+                break
+        return streak
+
+    def best_checkpoint(self) -> Optional[StateSnapshot]:
+        """Select highest-value snapshot: verified_pass first, then quality_score, then latest."""
+        nonempty = [s for s in self._snapshots if s.artifact_text.strip()]
+        pool = nonempty if nonempty else self._snapshots
+        if not pool:
+            return None
+        return max(pool, key=lambda s: (int(s.verified_pass), s.quality_score, s.step_idx))
+
+    @property
+    def history(self) -> List[StateSnapshot]:
+        return list(self._snapshots)

@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>STOPWATCH 2.0 — Interactive Walkthrough Examples</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;1,6..72,400&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="nav">
+    <div class="container nav-inner">
+      <a href="index.html" class="brand">
+        <span class="brand-mark">SW</span>
+        <span>STOPWATCH 2.0</span>
+      </a>
+      <nav class="nav-links">
+        <a href="index.html">Overview</a>
+        <a href="index.html#scene-3d">3D Trajectory</a>
+        <a href="index.html#architecture-2d">2D Architecture</a>
+        <a href="index.html#plugin">Plugin SDK</a>
+        <a href="walkthrough.html" class="active nav-cta">Walkthrough Examples</a>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero" style="padding-bottom: 36px;">
+      <div class="container">
+        <div class="eyebrow">
+          <span class="eyebrow-dot"></span>
+          <span>Interactive Walkthroughs &middot; Live Telemetry &amp; Audit Simulator</span>
+        </div>
+        <h1>Step through <em>real agentic control</em> in action.</h1>
+        <p class="hero-sub">
+          Inspect how STOPWATCH 2.0 observes each step, tracks 16-token prefix cache hits, detects semantic livelocks, executes cache-safe <code>REDIRECT_&le;1</code>, and commits best checkpoints via <code>HALT(&sigma;*)</code>.
+        </p>
+      </div>
+    </section>
+
+    <!-- Scenario Walkthrough Simulator -->
+    <section class="section" style="padding-top: 36px;">
+      <div class="container">
+        <div class="stage-toolbar" style="border: 1px solid var(--border); border-radius: 14px; margin-bottom: 22px;">
+          <div class="pill-group" id="scenario-tabs">
+            <button class="pill-btn active" data-scenario="coding">Example 1: Coding Agent (Claude Code / SWE)</button>
+            <button class="pill-btn" data-scenario="rag">Example 2: Deep Research RAG (LangGraph)</button>
+          </div>
+          <div style="display: flex; gap: 8px; align-items: center;">
+            <button class="btn btn-secondary" id="btn-prev" style="padding: 7px 12px; font-size: 12.5px;">&larr; Prev</button>
+            <button class="btn btn-primary" id="btn-play" style="padding: 7px 14px; font-size: 12.5px;">Play Walkthrough</button>
+            <button class="btn btn-secondary" id="btn-next" style="padding: 7px 12px; font-size: 12.5px;">Next &rarr;</button>
+          </div>
+        </div>
+
+        <div class="step-timeline" id="step-timeline"></div>
+
+        <div class="walkthrough-grid">
+          <div class="card">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; flex-wrap: wrap; gap: 8px;">
+              <span class="inspector-badge" id="wt-step-badge" style="margin-bottom: 0;">STEP 1 / 10</span>
+              <span class="badge badge-continue" id="wt-action-badge">CONTINUE</span>
+            </div>
+            <h3 id="wt-title" style="font-size: 21px; margin-bottom: 8px;"></h3>
+            <p id="wt-desc" style="font-size: 14.5px; color: var(--ink-secondary); margin-bottom: 18px;"></p>
+
+            <div style="margin-bottom: 14px;">
+              <div style="font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.05em; color: var(--ink-tertiary); margin-bottom: 6px;">Agent Action &amp; Observation</div>
+              <pre class="code-chip" id="wt-trace"></pre>
+            </div>
+
+            <div id="wt-intervention-box" style="display: none; padding: 14px 16px; border-radius: 12px; border: 1px solid var(--border-strong); background: var(--surface-muted);">
+              <div style="font-size: 12px; font-weight: 600; margin-bottom: 4px;" id="wt-int-title">STOPWATCH Intervention</div>
+              <div style="font-size: 13px; color: var(--ink-secondary);" id="wt-int-body"></div>
+            </div>
+          </div>
+
+          <aside class="card">
+            <h3 style="margin-bottom: 4px;">Live Monitor Telemetry</h3>
+            <p class="card-sub" style="margin-bottom: 12px;">Updated at every observable tool boundary (&lt;1 ms CPU)</p>
+
+            <div class="gauge-grid">
+              <div class="gauge">
+                <div class="gauge-label">P(Best Ckpt Correct)</div>
+                <div class="gauge-val" id="g-correct" style="color: var(--emerald);">18%</div>
+              </div>
+              <div class="gauge">
+                <div class="gauge-label">Loop / Livelock Risk</div>
+                <div class="gauge-val" id="g-loop" style="color: var(--amber);">6%</div>
+              </div>
+              <div class="gauge">
+                <div class="gauge-label">Own-Cache Hit Rate</div>
+                <div class="gauge-val" id="g-cache" style="color: var(--indigo);">0%</div>
+              </div>
+              <div class="gauge">
+                <div class="gauge-label">Est. Savings So Far</div>
+                <div class="gauge-val" id="g-saved">$0.00</div>
+              </div>
+            </div>
+
+            <div style="margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--border);">
+              <div style="font-size: 12px; font-weight: 600; color: var(--ink-tertiary); text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 8px;">Checkpoint Ring Buffer (&sigma;*)</div>
+              <div style="font-family: var(--font-mono); font-size: 12.5px; color: var(--ink);" id="wt-ckpt-status">No verified artifact yet</div>
+            </div>
+          </aside>
+        </div>
+      </div>
+    </section>
+
+    <!-- Interactive V5 Outcome-Conditioned Selective Auditing Simulator -->
+    <section class="section">
+      <div class="container">
+        <div class="section-header">
+          <div>
+            <div class="section-kicker">Interactive Statistical Simulator &middot; V5 Selective Auditing</div>
+            <h2>Why Auditing Failed Controlled Runs Cuts Variance up to 9&times;</h2>
+          </div>
+          <p class="section-desc">
+            When an exact trusted grader confirms <code>Y_ctrl = 1</code>, paired harm <code>Z = 1(Y_base=1, Y_ctrl=0)</code> is identically <code>0</code> with zero reference continuation needed. Move the sliders to inspect the gain.
+          </p>
+        </div>
+
+        <div class="two-col">
+          <div class="card">
+            <h3>Configure Deployment Stream</h3>
+            <p class="card-sub">Adjust base agent accuracy and audit budget at matched total reference continuations.</p>
+
+            <div class="slider-row">
+              <label><span>Controlled Pass Rate (Y_ctrl = 1)</span><strong id="val-acc">80%</strong></label>
+              <input type="range" id="sl-acc" min="50" max="90" value="80" step="1" />
+            </div>
+            <div class="slider-row">
+              <label><span>Fleet Audit Budget (% of all tasks)</span><strong id="val-bud">10%</strong></label>
+              <input type="range" id="sl-bud" min="5" max="25" value="10" step="1" />
+            </div>
+            <div class="slider-row">
+              <label><span>Fleet Horizon (Tasks N)</span><strong id="val-n">1000</strong></label>
+              <input type="range" id="sl-n" min="200" max="2000" value="1000" step="100" />
+            </div>
+          </div>
+
+          <div class="card">
+            <h3>Matched-Budget Audit Concentration</h3>
+            <p class="card-sub" id="calc-summary"></p>
+            <div class="gauge-grid">
+              <div class="gauge">
+                <div class="gauge-label">Uniform Audit Propensity</div>
+                <div class="gauge-val" id="out-unif-p">10.0%</div>
+              </div>
+              <div class="gauge">
+                <div class="gauge-label">V5 Selective Propensity (on Fails)</div>
+                <div class="gauge-val" id="out-sel-p" style="color: var(--emerald);">50.0%</div>
+              </div>
+              <div class="gauge">
+                <div class="gauge-label">Zero-Audit Exact Z=0 Tasks</div>
+                <div class="gauge-val" id="out-zero-n" style="color: var(--indigo);">800</div>
+              </div>
+              <div class="gauge">
+                <div class="gauge-label">Audit Variance Reduction</div>
+                <div class="gauge-val" id="out-var-x" style="color: var(--amber);">9.0&times;</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="container footer">
+    <span>STOPWATCH 2.0 &middot; Interactive Walkthroughs</span>
+    <span><a href="index.html" style="color: var(--indigo); font-weight: 500;">&larr; Back to 3D Overview &amp; Architecture</a></span>
+  </footer>
+
+  <script src="js/walkthrough.js"></script>
+</body>
+</html>

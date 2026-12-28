@@ -1,0 +1,301 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>STOPWATCH 2.0 — Risk-Controlled Agentic Supervision</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;1,6..72,400&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="nav">
+    <div class="container nav-inner">
+      <a href="index.html" class="brand">
+        <span class="brand-mark">SW</span>
+        <span>STOPWATCH 2.0</span>
+      </a>
+      <nav class="nav-links">
+        <a href="index.html" class="active">Overview</a>
+        <a href="#scene-3d">3D Trajectory</a>
+        <a href="#architecture-2d">2D Architecture</a>
+        <a href="#results">Verified Metrics</a>
+        <a href="#plugin">Plugin SDK</a>
+        <a href="walkthrough.html" class="nav-cta">Walkthrough Examples &rarr;</a>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <!-- Hero -->
+    <section class="hero">
+      <div class="container">
+        <div class="eyebrow">
+          <span class="eyebrow-dot"></span>
+          <span>stopwatch-control v0.2.0 &middot; V5 Fixed-Bet Selective Auditing &amp; EVSI/Dollar</span>
+        </div>
+        <h1>Know when an agent should <em>continue</em>, <em>redirect</em>, or <em>stop</em>.</h1>
+        <p class="hero-sub">
+          A lightweight, drop-in supervision plugin for coding and research agents (Claude Code, Codex CLI, LangGraph, OpenAI Agents).
+          STOPWATCH cuts post-solution lag and semantic livelocks while certifying accuracy preservation under a user-defined harm budget &epsilon;.
+        </p>
+        <div class="hero-actions">
+          <a href="walkthrough.html" class="btn btn-primary">Explore Interactive Walkthroughs &rarr;</a>
+          <a href="#plugin" class="btn btn-secondary">1-Line Plugin Quickstart</a>
+          <a href="#scene-3d" class="btn btn-secondary">Inspect 3D Control Topology</a>
+        </div>
+
+        <div class="kpi-grid">
+          <div class="kpi-card">
+            <div class="kpi-value" style="color: var(--emerald);">0 / 10,000</div>
+            <div class="kpi-label">False certifications across 7 null regimes (&alpha;=0.05)</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-value" style="color: var(--indigo);">5.0&times;&ndash;7.4&times;</div>
+            <div class="kpi-label">More decision regret captured per dollar vs. Uniform SOT</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-value" style="color: var(--amber);">29.9% &ndash; 43.2%</div>
+            <div class="kpi-label">Lower audit spend to certification vs. Uniform &amp; Naive Neyman</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-value">&lt; 1 ms</div>
+            <div class="kpi-label">CPU decision overhead (Tier 0 &amp; distilled student)</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 3D Interactive Three.js Trajectory Control Visualization -->
+    <section id="scene-3d" class="section">
+      <div class="container">
+        <div class="section-header">
+          <div>
+            <div class="section-kicker">3D Interactive Visualization &middot; Three.js</div>
+            <h2>Trajectory Control &amp; Counterfactual Audit Topology</h2>
+          </div>
+          <p class="section-desc">
+            Drag to orbit, scroll to zoom. Compare an uncontrolled agent trapped in livelock &amp; post-solution lag against STOPWATCH 2.0 executing cache-safe <code>REDIRECT_&le;1</code>, best-checkpoint <code>HALT(&sigma;*)</code>, and randomized shadow auditing.
+          </p>
+        </div>
+
+        <div class="stage-card">
+          <div class="stage-toolbar">
+            <div class="pill-group" id="mode-controls">
+              <button class="pill-btn active" data-mode="controlled">STOPWATCH 2.0 Controlled</button>
+              <button class="pill-btn" data-mode="uncontrolled">Uncontrolled Agent (Lag + Livelock)</button>
+              <button class="pill-btn" data-mode="audit">Counterfactual Audit Fork</button>
+            </div>
+            <div class="legend">
+              <span class="legend-item"><span class="swatch" style="background: var(--indigo);"></span>Continue</span>
+              <span class="legend-item"><span class="swatch" style="background: var(--amber);"></span>Redirect (&le;1)</span>
+              <span class="legend-item"><span class="swatch" style="background: var(--emerald);"></span>Halt (&sigma;*)</span>
+              <span class="legend-item"><span class="swatch" style="background: var(--coral);"></span>Wasted / Livelock Steps</span>
+            </div>
+          </div>
+          <div class="canvas-wrap">
+            <canvas id="scene3d"></canvas>
+            <div class="canvas-hud">
+              <div class="hud-box" id="hud-info">
+                <div class="hud-title">STOPWATCH 2.0 Controlled Mode</div>
+                <div id="hud-body">Step 6 detects a period-2 test loop and injects an append-only tail REDIRECT (0% cache invalidation). Step 9 passes tests; Step 10 commits best checkpoint &sigma;*, cutting 20 wasted tail turns.</div>
+              </div>
+              <div class="hud-box">
+                <div class="hud-hint">DRAG TO ORBIT &middot; SCROLL TO ZOOM &middot; AXES: X=STEP &middot; Y=QUALITY &middot; Z=STATE SPACE</div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 2D Interactive System Architecture -->
+    <section id="architecture-2d" class="section">
+      <div class="container">
+        <div class="section-header">
+          <div>
+            <div class="section-kicker">2D Interactive Blueprint</div>
+            <h2>Decoupled Perception, Cache-Safe Control, &amp; Risk Certification</h2>
+          </div>
+          <p class="section-desc">
+            Click any component in the 2D architecture diagram to inspect its exact inputs, guarantees, latency budget, and Python API.
+          </p>
+        </div>
+
+        <div class="arch-layout">
+          <div class="arch-canvas-card">
+            <svg viewBox="0 0 680 410" style="width: 100%; height: auto; display: block;" id="arch-svg" aria-label="STOPWATCH 2.0 2D Architecture">
+              <defs>
+                <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                  <path d="M 0 1 L 10 5 L 0 9 z" fill="#7d8594" />
+                </marker>
+              </defs>
+
+              <!-- Connections -->
+              <line x1="340" y1="68" x2="340" y2="104" stroke="#7d8594" stroke-width="1.5" marker-end="url(#arrow)" />
+              <line x1="340" y1="164" x2="340" y2="200" stroke="#7d8594" stroke-width="1.5" marker-end="url(#arrow)" />
+              <line x1="340" y1="264" x2="200" y2="312" stroke="#7d8594" stroke-width="1.5" marker-end="url(#arrow)" />
+              <line x1="340" y1="264" x2="480" y2="312" stroke="#7d8594" stroke-width="1.5" marker-end="url(#arrow)" />
+              <path d="M 105 344 C 36 344, 36 38, 128 38" fill="none" stroke="#3b4cca" stroke-width="1.5" stroke-dasharray="4 4" marker-end="url(#arrow)" />
+              <path d="M 575 344 C 644 344, 644 232, 548 232" fill="none" stroke="#0f9d68" stroke-width="1.5" stroke-dasharray="4 4" marker-end="url(#arrow)" />
+
+              <!-- Node 1: Host Agent -->
+              <g class="arch-node selected" data-node="host">
+                <rect x="80" y="14" width="520" height="54" rx="12" fill="#ffffff" stroke="#d1d5db" stroke-width="1.4" />
+                <text x="340" y="36" text-anchor="middle" font-size="13.5" font-weight="600" fill="#111318">1. Frozen Host Agent</text>
+                <text x="340" y="54" text-anchor="middle" font-size="10.8" fill="#525966">Claude Code &middot; Codex CLI &middot; LangGraph v1+ &middot; OpenAI Agents &middot; mini-SWE-agent</text>
+              </g>
+
+              <!-- Node 2: Normalizer & OwnCacheTokenMeter -->
+              <g class="arch-node" data-node="meter">
+                <rect x="80" y="108" width="520" height="56" rx="12" fill="#ffffff" stroke="#d1d5db" stroke-width="1.4" />
+                <text x="340" y="131" text-anchor="middle" font-size="13.5" font-weight="600" fill="#111318">2. AgentStep Normalizer &amp; OwnCacheTokenMeter</text>
+                <text x="340" y="149" text-anchor="middle" font-size="10.8" fill="#525966">16-Token Block LCP Billing &middot; Non-Mutating GIT_INDEX_FILE Checkpoints</text>
+              </g>
+
+              <!-- Node 3: Monitor Ladder -->
+              <g class="arch-node" data-node="monitor">
+                <rect x="80" y="204" width="520" height="60" rx="12" fill="#ffffff" stroke="#d1d5db" stroke-width="1.4" />
+                <text x="340" y="228" text-anchor="middle" font-size="13.5" font-weight="600" fill="#111318">3. Hardware-Honest Monitor Ladder</text>
+                <text x="340" y="247" text-anchor="middle" font-size="10.8" fill="#525966">Tier 0 (&lt;0.5ms) &middot; Tier A-GPU (ModernBERT 149M) &middot; Tier A-CPU (MiniLM ONNX)</text>
+              </g>
+
+              <!-- Node 4: 3-Action Controller -->
+              <g class="arch-node" data-node="controller">
+                <rect x="108" y="316" width="215" height="68" rx="12" fill="#ffffff" stroke="#d1d5db" stroke-width="1.4" />
+                <text x="215" y="341" text-anchor="middle" font-size="13" font-weight="600" fill="#111318">4. Cache-Safe Controller</text>
+                <text x="215" y="359" text-anchor="middle" font-size="11" fill="#0f9d68">CONTINUE &middot; HALT(&sigma;*) &middot; REDIRECT_&le;1</text>
+                <text x="215" y="374" text-anchor="middle" font-size="10.5" fill="#525966">Prefix-Cache Break-Even Gate</text>
+              </g>
+
+              <!-- Node 5: V5 Certification -->
+              <g class="arch-node" data-node="certifier">
+                <rect x="357" y="316" width="215" height="68" rx="12" fill="#ffffff" stroke="#d1d5db" stroke-width="1.4" />
+                <text x="464" y="341" text-anchor="middle" font-size="13" font-weight="600" fill="#111318">5. V5 Risk Certifier</text>
+                <text x="464" y="359" text-anchor="middle" font-size="11" fill="#3b4cca">Fixed-Bet Concave Auditor</text>
+                <text x="464" y="374" text-anchor="middle" font-size="10.5" fill="#525966">Outcome-Conditioned + e-Detector</text>
+              </g>
+            </svg>
+          </div>
+
+          <aside class="arch-inspector" id="arch-inspector">
+            <span class="inspector-badge" id="insp-badge">LAYER 1 &middot; HOST RUNTIME</span>
+            <h3 id="insp-title">Frozen Host Agent</h3>
+            <p id="insp-desc">STOPWATCH operates entirely outside the LLM weights. It wraps closed-API agents and open-weight loops without requiring white-box logprobs or internal activations.</p>
+            <ul class="spec-list" id="insp-specs">
+              <li><strong>Zero weight access:</strong> Compatible with Claude 5.x, GPT-6.x, Qwen3-Coder.</li>
+              <li><strong>Native hooks:</strong> LangChain/LangGraph <code>AgentMiddleware</code>, OpenAI Agents <code>RunHooks</code>, Claude Code / Codex CLI JSON hooks.</li>
+              <li><strong>Safe default:</strong> Starts in Stage A shadow mode (0% accuracy risk pre-certification).</li>
+            </ul>
+            <pre class="code-chip" id="insp-code">wrapped = sw.wrap(agent, budget_eps=0.03, store="stopwatch.db")</pre>
+          </aside>
+        </div>
+      </div>
+    </section>
+
+    <!-- Verified Empirical Results -->
+    <section id="results" class="section">
+      <div class="container">
+        <div class="section-header">
+          <div>
+            <div class="section-kicker">Verified Local Benchmarks</div>
+            <h2>Audit Efficiency &amp; Counterfactual Acquisition</h2>
+          </div>
+          <p class="section-desc">
+            Real measurements from our 10,000-stream statistical verification suite (<code>theory_checks.py</code>) and 4,000-checkpoint active acquisition simulation.
+          </p>
+        </div>
+
+        <div class="two-col">
+          <div class="card">
+            <h3>Median Audit Spend to Certification ($0.115/trigger)</h3>
+            <p class="card-sub">Lower is better &middot; Solving the Betting-Floor Paradox (V3 Naive Neyman hit 0% power at N=2,000)</p>
+            <div class="bar-row">
+              <span><strong>Kelly / Fixed-Bet AIPW</strong></span>
+              <div class="bar-track"><div class="bar-fill" style="width: 56.8%; background: var(--emerald);"></div></div>
+              <span class="bar-val" style="color: var(--emerald); font-weight: 600;">$223.39</span>
+            </div>
+            <div class="bar-row">
+              <span>Uniform AIPW</span>
+              <div class="bar-track"><div class="bar-fill" style="width: 73.3%; background: var(--indigo);"></div></div>
+              <span class="bar-val">$288.54</span>
+            </div>
+            <div class="bar-row">
+              <span>Uniform IPS</span>
+              <div class="bar-track"><div class="bar-fill" style="width: 80.9%; background: #8b93a7;"></div></div>
+              <span class="bar-val">$318.44</span>
+            </div>
+            <div class="bar-row">
+              <span>V3 Naive Neyman</span>
+              <div class="bar-track"><div class="bar-fill" style="width: 100%; background: var(--coral);"></div></div>
+              <span class="bar-val">$393.59</span>
+            </div>
+          </div>
+
+          <div class="card">
+            <h3>Counterfactual Decision Regret Captured ($60 Budget)</h3>
+            <p class="card-sub">Higher is better &middot; 4,000 SWE checkpoints (200 episodes), EVSI/EVPI + Zero-Model Dominance</p>
+            <div class="bar-row">
+              <span><strong>EVPI/EVSI per Dollar</strong></span>
+              <div class="bar-track"><div class="bar-fill" style="width: 93%; background: var(--indigo);"></div></div>
+              <span class="bar-val" style="color: var(--indigo); font-weight: 600;">23.28%</span>
+            </div>
+            <div class="bar-row">
+              <span>Uncertainty-Only</span>
+              <div class="bar-track"><div class="bar-fill" style="width: 36%; background: var(--amber);"></div></div>
+              <span class="bar-val">8.94%</span>
+            </div>
+            <div class="bar-row">
+              <span>Uniform SOT (VoS)</span>
+              <div class="bar-track"><div class="bar-fill" style="width: 19%; background: #8b93a7;"></div></div>
+              <span class="bar-val">4.70%</span>
+            </div>
+            <div class="bar-row">
+              <span>Zero-Model Pruned</span>
+              <div class="bar-track"><div class="bar-fill" style="width: 38%; background: var(--emerald);"></div></div>
+              <span class="bar-val">37.94% free</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Plugin SDK Quickstart -->
+    <section id="plugin" class="section">
+      <div class="container">
+        <div class="section-header">
+          <div>
+            <div class="section-kicker">Drop-In SDK &middot; pip install -e .</div>
+            <h2>Attach to Any Agentic Runtime in One Step</h2>
+          </div>
+          <p class="section-desc">
+            Select your runtime below to view the exact integration snippet for <code>stopwatch-control</code>.
+          </p>
+        </div>
+
+        <div class="code-tabs">
+          <div class="code-tab-bar">
+            <div class="pill-group" id="sdk-tabs">
+              <button class="pill-btn active" data-sdk="swe">Coding / mini-SWE</button>
+              <button class="pill-btn" data-sdk="langgraph">LangGraph v1+</button>
+              <button class="pill-btn" data-sdk="openai">OpenAI Agents</button>
+              <button class="pill-btn" data-sdk="cli">Claude Code &amp; Codex CLI</button>
+            </div>
+            <button class="btn btn-secondary" id="copy-code" style="padding: 6px 12px; font-size: 12px;">Copy snippet</button>
+          </div>
+          <pre class="code-pre" id="sdk-code"></pre>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="container footer">
+    <span>STOPWATCH 2.0 &middot; Risk-Controlled Agentic Supervision Plugin</span>
+    <span><a href="walkthrough.html" style="color: var(--indigo); font-weight: 500;">Next: Interactive Walkthrough Examples &rarr;</a></span>
+  </footer>
+
+  <script type="module" src="js/scene3d.js"></script>
+  <script src="js/architecture2d.js"></script>
+</body>
+</html>

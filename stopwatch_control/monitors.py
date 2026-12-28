@@ -31,6 +31,11 @@ class MonitorPrediction:
     structural_halt_ready: bool = False
     cost_to_harm_score: Optional[float] = None
     cost_to_harm_thresh: Optional[float] = None
+    verify_voi: float = 0.0
+    delta_rerank: float = 0.0
+    delta_expand: float = 0.0
+    verify_test_id: Optional[str] = None
+    neural_checkpoint_scores: Optional[Dict[int, float]] = None
 
 
 def _token_jaccard(a: str, b: str) -> float:
@@ -128,9 +133,14 @@ class Tier0BehavioralMonitor:
 
     def extract_17_scalars(self, step: AgentStep, ckpts: CheckpointRingBuffer) -> np.ndarray:
         """Return 17 black-box behavioral scalars (zero white-box logprobs)."""
+        raw_usd = float(step.cost.step_usd)
+        safe_usd = max(raw_usd if math.isfinite(raw_usd) else 0.0, 0.0)
         if step.step_idx == 1 or self._step1_usd <= 0.0:
-            self._step1_usd = max(step.cost.step_usd, 1e-6)
-        self._cum_tokens += step.cost.uncached_write_tok + step.cost.cached_read_tok + step.cost.output_tok
+            self._step1_usd = max(safe_usd, 1e-6)
+        uncached_in = max(int(step.cost.uncached_write_tok), 0)
+        cached_in = max(int(step.cost.cached_read_tok), 0)
+        out_tok_raw = max(int(step.cost.output_tok), 0)
+        self._cum_tokens += uncached_in + cached_in + out_tok_raw
         is_err = bool(step.observation.is_error or step.status.is_error or step.status.exit_code != 0)
         if is_err:
             self._error_streak += 1
@@ -146,18 +156,22 @@ class Tier0BehavioralMonitor:
         prev = self._history[-1] if self._history else None
         prev2 = self._history[-2] if len(self._history) >= 2 else None
 
-        adj_act_ov = _token_jaccard(step.action.args_text, prev.action.args_text) if prev else 0.0
-        adj_obs_ov = _token_jaccard(step.observation.text, prev.observation.text) if prev else 0.0
-        lag2_match = 1.0 if (prev2 and step.action.tool_name == prev2.action.tool_name and _token_jaccard(step.action.args_text, prev2.action.args_text) > 0.85) else 0.0
+        args_txt = step.action.args_text or ""
+        obs_txt = step.observation.text or ""
+        draft_txt = step.draft_output or ""
+
+        adj_act_ov = _token_jaccard(args_txt, prev.action.args_text or "") if prev else 0.0
+        adj_obs_ov = _token_jaccard(obs_txt, prev.observation.text or "") if prev else 0.0
+        lag2_match = 1.0 if (prev2 and step.action.tool_name == prev2.action.tool_name and _token_jaccard(args_txt, prev2.action.args_text or "") > 0.85) else 0.0
 
         recent_tools = [s.action.tool_name for s in (self._history[-4:] + [step])]
         counts = Counter(recent_tools)
         n_r = len(recent_tools)
         tool_ent = -sum((c / n_r) * math.log2(c / n_r) for c in counts.values())
 
-        in_tok = max(step.cost.uncached_write_tok + step.cost.cached_read_tok, 1)
-        out_tok = max(step.cost.output_tok, 1)
-        cache_hit_frac = step.cost.cached_read_tok / in_tok
+        in_tok = max(uncached_in + cached_in, 1)
+        out_tok = max(out_tok_raw, 1)
+        cache_hit_frac = cached_in / in_tok
 
         budget_frac = float(step.step_idx) / float(step.max_steps) if step.max_steps > 0 else 0.0
         feats = np.array(
@@ -165,7 +179,7 @@ class Tier0BehavioralMonitor:
                 float(step.step_idx),
                 budget_frac,
                 float(self._cum_tokens),
-                float(step.cost.output_tok),
+                float(out_tok_raw),
                 adj_act_ov,
                 adj_obs_ov,
                 lag2_match,
@@ -175,10 +189,10 @@ class Tier0BehavioralMonitor:
                 float(self._error_streak),
                 float(self._total_errors) / max(float(step.step_idx), 1.0),
                 float(self._monologue_streak),
-                float(int(bool(step.draft_output.strip()))),
+                float(int(bool(draft_txt.strip()))),
                 float(in_tok) / float(out_tok),
                 cache_hit_frac,
-                step.cost.step_usd / self._step1_usd,
+                safe_usd / self._step1_usd,
             ],
             dtype=float,
         )
@@ -187,31 +201,71 @@ class Tier0BehavioralMonitor:
 
     def predict(self, step: AgentStep, ckpts: CheckpointRingBuffer) -> MonitorPrediction:
         feats = self.extract_17_scalars(step, ckpts)
-        streak = int(feats[8])
         adj_act_ov = float(feats[4])
         adj_obs_ov = float(feats[5])
         lag2_match = float(feats[6])
         err_streak = int(feats[10])
         has_draft = bool(feats[13] > 0.5)
 
-        # Structural Milestone Rules (TestPass-Quiescent / Exact-Stable)
-        test_pass_quiescent = bool(step.status.tests_passed is True and has_draft and streak >= self.quiescence_k)
-        exact_stable_rag = bool(step.workflow == "rag" and has_draft and streak >= self.quiescence_k)
+        # Note: extract_17_scalars already appended `step` to self._history
+        prev = self._history[-2] if len(self._history) >= 2 else None
+        prev2 = self._history[-3] if len(self._history) >= 3 else None
+        prev3 = self._history[-4] if len(self._history) >= 4 else None
+
+        cur_args = step.action.args_text or ""
+        cur_obs = step.observation.text or ""
+        cur_draft = (step.draft_output or "").strip()
+        prev_draft = (prev.draft_output or "").strip() if prev else ""
+        prev2_draft = (prev2.draft_output or "").strip() if prev2 else ""
+        prev3_draft = (prev3.draft_output or "").strip() if prev3 else ""
+
+        lag2_obs_ov = _token_jaccard(cur_obs, prev2.observation.text or "") if prev2 else 0.0
+        lag3_match = (
+            1.0
+            if (prev3 and step.action.tool_name == prev3.action.tool_name and _token_jaccard(cur_args, prev3.action.args_text or "") > 0.85)
+            else 0.0
+        )
+        lag3_obs_ov = _token_jaccard(cur_obs, prev3.observation.text or "") if prev3 else 0.0
+
+        draft_p2_cycle = bool(cur_draft and prev2_draft and cur_draft != prev_draft and cur_draft == prev2_draft)
+        draft_p3_cycle = bool(cur_draft and prev3_draft and cur_draft != prev_draft and cur_draft == prev3_draft)
+        is_not_verified_pass = step.status.tests_passed is not True
+
+        # Structural Milestone Rules (TestPass-Quiescent with flaky-test guard / Exact-Stable)
+        last_h = ckpts.history[-1].artifact_hash if ckpts.history else ""
+        if last_h and ckpts.is_artifact_flaky(last_h):
+            test_pass_quiescent = bool(
+                step.status.tests_passed is True
+                and has_draft
+                and ckpts.consecutive_verified_pass_streak() >= self.quiescence_k + 1
+            )
+        else:
+            test_pass_quiescent = bool(
+                step.status.tests_passed is True
+                and has_draft
+                and ckpts.consecutive_identical_streak() >= self.quiescence_k
+            )
+        exact_stable_rag = bool(step.workflow == "rag" and has_draft and ckpts.consecutive_identical_streak() >= self.quiescence_k)
         structural_halt = test_pass_quiescent or exact_stable_rag
 
-        # Heuristic loop / stagnation risk from surface behavioral invariants
+        # Heuristic loop / stagnation / period-2 & period-3 zombie cycle risk
+        p2_hit = (lag2_match > 0.5 and (adj_obs_ov > 0.70 or lag2_obs_ov > 0.70)) or (draft_p2_cycle and is_not_verified_pass)
+        p3_hit = (lag3_match > 0.5 and lag3_obs_ov > 0.70) or (draft_p3_cycle and is_not_verified_pass)
         loop_signal = max(
             0.95 if err_streak >= 3 else 0.0,
-            0.90 if (lag2_match > 0.5 and adj_obs_ov > 0.70) else 0.0,
+            0.90 if p2_hit else 0.0,
+            0.90 if p3_hit else 0.0,
             0.85 if (adj_act_ov > 0.85 and adj_obs_ov > 0.85) else 0.0,
             min(0.80, 0.25 * err_streak + 0.35 * adj_obs_ov),
         )
 
         p_correct = 0.96 if test_pass_quiescent else (0.90 if exact_stable_rag else (0.55 if has_draft else 0.15))
         exp_gain = 0.02 if structural_halt else max(0.05, 0.60 * (1.0 - loop_signal))
-        redir_adv = max(0.0, loop_signal - 0.55) * (1.0 - p_correct)
+        redir_adv = 0.0 if step.status.tests_passed is True else max(0.0, loop_signal - 0.55) * (1.0 - p_correct)
         rem_steps = max(step.max_steps - step.step_idx, 1) if step.max_steps > 0 else 1
-        est_rem_usd = rem_steps * max(step.cost.step_usd, 0.01)
+        raw_usd = float(step.cost.step_usd)
+        safe_usd = max(raw_usd if math.isfinite(raw_usd) else 0.0, 0.01)
+        est_rem_usd = rem_steps * max(safe_usd, 0.01)
 
         if step.workflow == "rag" and adj_obs_ov > 0.75:
             tmpl = FailureTemplate.REDUNDANT_SEARCH

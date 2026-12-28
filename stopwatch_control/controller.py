@@ -85,6 +85,7 @@ class StopwatchController:
             artifact_text=step.draft_output,
             verified_pass=bool(step.status.tests_passed is True),
             quality_score=1.0 if step.status.tests_passed is True else (0.5 if step.draft_output.strip() else 0.0),
+            tests_passed=step.status.tests_passed,
         )
 
         pred: MonitorPrediction = self.monitor.predict(step, self.ckpts)
@@ -97,20 +98,38 @@ class StopwatchController:
         }
         if pred.cost_to_harm_score is not None:
             scores["cost_to_harm_score"] = pred.cost_to_harm_score
+        if self.config.verify_enabled or pred.verify_voi > 0.0:
+            scores["verify_voi"] = float(pred.verify_voi)
+            scores["delta_rerank"] = float(pred.delta_rerank)
+            scores["delta_expand"] = float(pred.delta_expand)
 
         live_authorized = self._is_certified_live()
 
         # Priority 1: HALT(sigma_star) — Epistemic Sufficiency / Verified Structural Milestone
-        best = self.ckpts.best_checkpoint()
+        best = self.ckpts.best_checkpoint(neural_scores=pred.neural_checkpoint_scores)
         commit_step = best.step_idx if best else step.step_idx
         commit_art = best.artifact_text if best else step.draft_output
         has_eligible_artifact = bool((commit_art or "").strip())
-        verified_pass_present = bool(best is not None and best.verified_pass)
+        verified_pass_present = bool(
+            best is not None
+            and best.verified_pass
+            and (
+                not self.ckpts.is_artifact_flaky(best.artifact_hash)
+                or self.ckpts.consecutive_verified_pass_streak() >= 3
+            )
+        )
 
-        # Same risk & eligibility gate for every route to HALT (no unverified harm bypass)
+        # Same risk & eligibility gate for every route to HALT (no unverified harm bypass,
+        # no sufficiency-halt on failing test without verified pass, no flaky premature halt)
         harm_thresh = 1.0 - self.config.halt_sufficiency_thresh
         harm_safe = pred.expected_gain_continue <= harm_thresh
         not_high_harm = verified_pass_present or (pred.expected_gain_continue < 0.50)
+        failing_unverified = bool(step.status.tests_passed is False and not verified_pass_present)
+        active_flaky_wait = bool(
+            best is not None
+            and self.ckpts.is_artifact_flaky(best.artifact_hash)
+            and self.ckpts.consecutive_verified_pass_streak() < 3
+        )
 
         if pred.cost_to_harm_score is not None and pred.cost_to_harm_thresh is not None:
             score_halt = (
@@ -123,6 +142,8 @@ class StopwatchController:
         proposes_halt = (
             has_eligible_artifact
             and not_high_harm
+            and (not failing_unverified)
+            and (not active_flaky_wait)
             and step.step_idx >= self.config.min_step_for_halt
             and (
                 score_halt
@@ -168,6 +189,7 @@ class StopwatchController:
                     return ControlDecision(
                         action=ControlAction.CONTINUE,
                         step_idx=step.step_idx,
+                        verify_test_id=pred.verify_test_id,
                         verify_candidate_steps=cand_steps,
                         audit_requested=True,
                         audit_propensity=1.0,
@@ -179,6 +201,7 @@ class StopwatchController:
                 return ControlDecision(
                     action=ControlAction.VERIFY,
                     step_idx=step.step_idx,
+                    verify_test_id=pred.verify_test_id,
                     verify_candidate_steps=cand_steps,
                     audit_requested=bool(self._rng.random() < self.config.stage_b_audit_propensity),
                     audit_propensity=self.config.stage_b_audit_propensity,

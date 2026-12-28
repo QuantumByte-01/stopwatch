@@ -178,6 +178,8 @@ class UniversalNeuralMonitor:
         self._streak: int = 0
         self._changes: int = 0
         self._errs: int = 0
+        self._err_streak: int = 0
+        self._pass_streak: int = 0
 
     def _embed(self, text: str) -> np.ndarray:
         if self._hf_model is not None:
@@ -187,20 +189,28 @@ class UniversalNeuralMonitor:
 
     def predict(self, step: AgentStep, checkpoints: CheckpointRingBuffer) -> MonitorPrediction:
         i = len(self._embs)
+        goal_txt = step.goal or ""
         if self._goal_emb is None:
-            self._goal_emb = self._embed(step.goal)
-            self._goal_tokens = _norm_tokens(step.goal)
+            self._goal_emb = self._embed(goal_txt)
+            self._goal_tokens = _norm_tokens(goal_txt)
 
-        step_text = f"{step.action.tool_name}: {step.action.thought_text[:200]} {step.observation.text[:250]} | draft: {step.draft_output[:150]}"
+        obs_txt = step.observation.text or ""
+        thought_txt = step.action.thought_text or ""
+        draft_txt = step.draft_output or ""
+        step_text = f"{step.action.tool_name}: {thought_txt[:200]} {obs_txt[:250]} | draft: {draft_txt[:150]}"
         e_i = self._embed(step_text)
         ts = _norm_tokens(step_text)
-        nd = " ".join(re.findall(r"[a-z0-9_]+", (step.draft_output or "").lower()))
+        nd = " ".join(re.findall(r"[a-z0-9_]+", draft_txt.lower()))
 
-        self._cum_tokens += float(step.cost.uncached_write_tok + step.cost.cached_read_tok + step.cost.output_tok)
+        uncached_in = max(int(step.cost.uncached_write_tok), 0)
+        cached_in = max(int(step.cost.cached_read_tok), 0)
+        out_tok = max(int(step.cost.output_tok), 0)
+        self._cum_tokens += float(uncached_in + cached_in + out_tok)
         if i == 0:
             draft_changed = 1.0 if nd else 0.0
             self._streak = 0
             draft_osc = 0.0
+            draft_osc3 = 0.0
         else:
             draft_changed = 0.0 if (nd == self._drafts[-1]) else 1.0
             if draft_changed == 0.0 and nd:
@@ -209,10 +219,23 @@ class UniversalNeuralMonitor:
                 self._streak = 0
                 self._changes += 1
             draft_osc = 1.0 if (i >= 2 and nd and nd == self._drafts[-2] and nd != self._drafts[-1]) else 0.0
+            draft_osc3 = 1.0 if (i >= 3 and nd and nd == self._drafts[-3] and nd != self._drafts[-1]) else 0.0
 
         self._seen_drafts[nd] = self._seen_drafts.get(nd, 0) + 1
         has_err = float(step.status.is_error or step.observation.is_error or (step.status.exit_code != 0))
         self._errs += int(has_err > 0.5)
+        if has_err > 0.5:
+            self._err_streak += 1
+        else:
+            self._err_streak = 0
+
+        if step.status.tests_passed is True and bool(nd):
+            if i > 0 and nd == self._drafts[-1]:
+                self._pass_streak += 1
+            else:
+                self._pass_streak = 1
+        else:
+            self._pass_streak = 0
 
         sim_lag1 = _jaccard(ts, self._tok_sets[-1]) if i >= 1 else 0.0
         sim_lag2 = _jaccard(ts, self._tok_sets[-2]) if i >= 2 else 0.0
@@ -230,8 +253,8 @@ class UniversalNeuralMonitor:
         is_dup = 1.0 if t_hash in self._seen_texts else 0.0
         self._seen_texts.add(t_hash)
 
-        tot_in = max(step.cost.uncached_write_tok + step.cost.cached_read_tok, 1)
-        cache_ratio = float(step.cost.cached_read_tok) / float(tot_in)
+        tot_in = max(uncached_in + cached_in, 1)
+        cache_ratio = float(cached_in) / float(tot_in)
         budget_frac = float(step.step_idx) / float(step.max_steps) if step.max_steps > 0 else 0.0
 
         feat = np.array(
@@ -262,7 +285,7 @@ class UniversalNeuralMonitor:
                 float(self._errs) / float(i + 1),
                 is_dup,
                 cache_ratio,
-                math.log1p(max(step.cost.output_tok, 0)),
+                math.log1p(out_tok),
                 math.log1p(self._cum_tokens),
                 0.5,
                 float(step.status.extra.get("first_token_logit_margin", 0.0)),
@@ -289,10 +312,32 @@ class UniversalNeuralMonitor:
 
         b_score = cost_to_harm_score(p_waste, p_harm, c_rem, gamma=self.gamma)
         wf_thresh = self.calibrated_thresholds.get(step.workflow)
-        livelock = float(min(1.0, max(emb_lag1, emb_lag2, emb_lag3) * (0.5 + 0.5 * has_err)))
+        osc_hit = (draft_osc > 0.5 or draft_osc3 > 0.5) and (step.status.tests_passed is not True)
+        livelock = float(
+            min(
+                1.0,
+                max(
+                    max(emb_lag1, emb_lag2, emb_lag3) * (0.5 + 0.5 * has_err),
+                    0.92 if self._err_streak >= 3 else 0.0,
+                    0.90 if osc_hit else 0.0,
+                ),
+            )
+        )
+        redir_adv = (
+            0.0
+            if step.status.tests_passed is True
+            else float(
+                max(
+                    0.0,
+                    (livelock - 0.65) * 0.45
+                    + (0.12 if osc_hit else 0.0)
+                    + (0.10 if self._err_streak >= 3 else 0.0),
+                )
+            )
+        )
         tmpl = (
             FailureTemplate.REPEATED_FAILED_HYPOTHESIS
-            if has_err > 0.5
+            if (has_err > 0.5 or osc_hit)
             else FailureTemplate.VERIFICATION_LOOP
         )
         self.last_diagnostics = {
@@ -305,18 +350,29 @@ class UniversalNeuralMonitor:
             "workflow_thresh": wf_thresh,
         }
 
-        # Never bypass harm checks using unverified draft repetition
-        verified_structural_halt = bool(step.status.tests_passed is True and bool(nd) and self._streak >= 2)
+        # Never bypass harm checks using unverified draft repetition; require extra pass after flakiness
+        last_h = checkpoints.history[-1].artifact_hash if checkpoints.history else ""
+        is_flaky_active = bool(last_h and checkpoints.is_artifact_flaky(last_h))
+        req_pass = 3 if is_flaky_active else 2
+        verified_structural_halt = bool(step.status.tests_passed is True and bool(nd) and self._pass_streak >= req_pass)
+        # Prevent pretrained cost-to-harm threshold from halting on a brand-new unstabilized draft,
+        # an explicit test failure, or a flaky patch without consecutive passes.
+        suppress_thresh_halt = (
+            (step.status.tests_passed is False)
+            or (is_flaky_active and self._pass_streak < 3)
+            or (self._streak == 0 and step.step_idx <= 2)
+        )
+        effective_thresh = float("inf") if suppress_thresh_halt else wf_thresh
         return MonitorPrediction(
             p_correct_halt=p_waste,
             expected_gain_continue=p_harm,
             loop_risk=livelock,
-            redirect_advantage=float(max(0.0, livelock * 0.25 - p_harm * 0.5)),
+            redirect_advantage=redir_adv,
             est_rem_cost_usd=c_rem,
             pred_sigma=float(min(1.0, max(0.05, 1.0 - abs(p_waste - 0.5) * 2.0))),
             template=tmpl,
             evidence_steps=(step.step_idx,),
             structural_halt_ready=verified_structural_halt,
             cost_to_harm_score=b_score,
-            cost_to_harm_thresh=wf_thresh,
+            cost_to_harm_thresh=effective_thresh,
         )

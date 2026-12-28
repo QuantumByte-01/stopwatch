@@ -190,6 +190,8 @@ class CheckpointRingBuffer:
         self.max_size = max_size
         self._snapshots: List[StateSnapshot] = []
         self._seen_hashes: Dict[str, int] = {}
+        self._hash_pass_counts: Dict[str, int] = {}
+        self._hash_fail_counts: Dict[str, int] = {}
 
     def record(
         self,
@@ -198,6 +200,7 @@ class CheckpointRingBuffer:
         verified_pass: bool = False,
         quality_score: float = 0.0,
         metadata: Optional[Dict[str, Any]] = None,
+        tests_passed: Optional[bool] = None,
     ) -> StateSnapshot:
         h = artifact_sha256(artifact_text, mode=self.artifact_mode)
         snap = StateSnapshot(
@@ -210,9 +213,34 @@ class CheckpointRingBuffer:
         )
         self._snapshots.append(snap)
         self._seen_hashes[h] = self._seen_hashes.get(h, 0) + 1
+        if verified_pass or tests_passed is True:
+            self._hash_pass_counts[h] = self._hash_pass_counts.get(h, 0) + 1
+        if tests_passed is False:
+            self._hash_fail_counts[h] = self._hash_fail_counts.get(h, 0) + 1
         if len(self._snapshots) > self.max_size:
             self._snapshots.pop(0)
         return snap
+
+    def is_artifact_flaky(self, artifact_hash: str) -> bool:
+        return (
+            self._hash_pass_counts.get(artifact_hash, 0) > 0
+            and self._hash_fail_counts.get(artifact_hash, 0) > 0
+        )
+
+    def consecutive_verified_pass_streak(self) -> int:
+        if not self._snapshots:
+            return 0
+        last = self._snapshots[-1]
+        if not last.artifact_text.strip() or not last.verified_pass:
+            return 0
+        last_h = last.artifact_hash
+        streak = 0
+        for s in reversed(self._snapshots):
+            if s.artifact_hash == last_h and s.verified_pass:
+                streak += 1
+            else:
+                break
+        return streak
 
     @property
     def unique_hash_count(self) -> int:
@@ -231,7 +259,7 @@ class CheckpointRingBuffer:
         return streak
 
     def best_checkpoint(self, neural_scores: Optional[Dict[int, float]] = None) -> Optional[StateSnapshot]:
-        """Select highest-value snapshot: verified_pass first, then neural score (or quality_score), then latest."""
+        """Select highest-value snapshot: cleanly verified first, then verified_pass, then neural/quality score, then latest."""
         nonempty = [s for s in self._snapshots if s.artifact_text.strip()]
         pool = nonempty if nonempty else self._snapshots
         if not pool:
@@ -239,9 +267,22 @@ class CheckpointRingBuffer:
         if neural_scores is not None:
             return max(
                 pool,
-                key=lambda s: (int(s.verified_pass), float(neural_scores.get(s.step_idx, s.quality_score)), s.step_idx),
+                key=lambda s: (
+                    int(s.verified_pass and not self.is_artifact_flaky(s.artifact_hash)),
+                    int(s.verified_pass),
+                    float(neural_scores.get(s.step_idx, s.quality_score)),
+                    s.step_idx,
+                ),
             )
-        return max(pool, key=lambda s: (int(s.verified_pass), s.quality_score, s.step_idx))
+        return max(
+            pool,
+            key=lambda s: (
+                int(s.verified_pass and not self.is_artifact_flaky(s.artifact_hash)),
+                int(s.verified_pass),
+                s.quality_score,
+                s.step_idx,
+            ),
+        )
 
     @property
     def history(self) -> List[StateSnapshot]:

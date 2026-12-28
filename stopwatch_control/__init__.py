@@ -27,6 +27,12 @@ from stopwatch_control.controller import ControllerConfig, StopwatchController
 from stopwatch_control.evaluator import evaluate_halt_replay, within_task_stratified_auroc
 from stopwatch_control.meter import OwnCacheTokenMeter, PriceVector, resolve_price_vector
 from stopwatch_control.monitors import MonitorPrediction, SpectralLivelockTracker, Tier0BehavioralMonitor
+from stopwatch_control.universal_monitor import (
+    DEFAULT_UNIVERSAL_CHECKPOINT,
+    UniversalNeuralMonitor,
+    bayes_cost_to_harm_score,
+    clopper_pearson_ucb,
+)
 from stopwatch_control.schema import (
     ActionRecord,
     AgentStep,
@@ -63,7 +69,9 @@ def wrap(
     cert = state_store.load(wkey) or StagedCertifier(eps=budget_eps, alpha=alpha, n_candidates=1, u_max=1.0)
 
     monitor = None
-    if checkpoint_path is not None:
+    if checkpoint_path == "pretrained":
+        monitor = UniversalNeuralMonitor(DEFAULT_UNIVERSAL_CHECKPOINT)
+    elif checkpoint_path is not None:
         from stopwatch_control.trainer import NeuralMonitorWrapper
         monitor = NeuralMonitorWrapper(checkpoint_path)
 
@@ -109,6 +117,10 @@ __all__ = [
     "Tier0BehavioralMonitor",
     "SpectralLivelockTracker",
     "MonitorPrediction",
+    "UniversalNeuralMonitor",
+    "DEFAULT_UNIVERSAL_CHECKPOINT",
+    "bayes_cost_to_harm_score",
+    "clopper_pearson_ucb",
     "StagedCertifier",
     "WorkflowStateStore",
     "compute_split_tree_aipw",

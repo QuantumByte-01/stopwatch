@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "stopwatch-control"
-version = "0.2.0"
+version = "0.3.0"
 description = "Drop-in risk-controlled supervision plugin (CONTINUE / HALT / REDIRECT) for coding and research LLM agents."
 readme = "README.md"
 license = {text = "MIT"}
@@ -16,7 +16,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-neural = ["torch>=2.1", "transformers>=4.48"]
+neural = ["torch>=2.1", "sentence-transformers>=3.0", "scipy>=1.11"]
 langgraph = ["langchain>=1.0", "langgraph>=1.0"]
 dev = ["pytest>=8.0"]
 
@@ -25,6 +25,9 @@ stopwatch = "stopwatch_control.cli:main"
 
 [tool.setuptools.packages.find]
 include = ["stopwatch_control*"]
+
+[tool.setuptools.package-data]
+stopwatch_control = ["assets/*.pt"]
 
 [tool.pytest.ini_options]
 pythonpath = ["."]

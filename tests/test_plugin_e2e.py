@@ -153,3 +153,33 @@ def test_full_train_distill_load_and_replay_pipeline(tmp_path: Path):
     assert rep["n_episodes"] == 6
     assert rep["paired_harm_rate"] == 0.0
     assert rep["step_savings_pct"] > 0.0
+
+
+def test_pretrained_universal_monitor_and_bayes_index():
+    """Verify bundled stopwatch_universal_v1.pt loads cleanly and produces bounded Bayes Cost-to-Harm scores."""
+    assert sw.DEFAULT_UNIVERSAL_CHECKPOINT.exists()
+    b_hi = sw.bayes_cost_to_harm_score(p_waste=0.9, p_harm=0.01, c_rem_usd=0.20)
+    b_lo = sw.bayes_cost_to_harm_score(p_waste=0.1, p_harm=0.80, c_rem_usd=0.01)
+    assert b_hi > b_lo > 0.0
+
+    ub = sw.clopper_pearson_ucb(k_err=1, n_cal=100, delta=0.20)
+    assert 0.01 < ub < 0.10
+
+    if not HAS_TORCH:
+        return
+
+    ctrl = sw.wrap(budget_eps=0.03, artifact_mode="rag_answer", checkpoint_path="pretrained", force_live_for_testing=True)
+    step = sw.AgentStep(
+        task_id="u1",
+        workflow="rag",
+        goal="Compute 5 * 7",
+        step_idx=1,
+        max_steps=6,
+        action=sw.ActionRecord(tool_name="solver", thought_text="5 * 7 = 35"),
+        observation=sw.ObsRecord(text="35"),
+        draft_output="35",
+        status=sw.StatusVector(exit_code=0),
+        cost=sw.PriceLedger(uncached_write_tok=120, output_tok=30),
+    )
+    dec = ctrl.observe_step(step)
+    assert dec.action in (sw.ControlAction.CONTINUE, sw.ControlAction.HALT, sw.ControlAction.REDIRECT)

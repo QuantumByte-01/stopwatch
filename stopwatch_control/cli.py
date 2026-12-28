@@ -9,7 +9,10 @@ from pathlib import Path
 
 from stopwatch_control.adapters.cli_hooks import handle_hook_payload
 from stopwatch_control.adapters.langgraph_adapter import HAS_LANGGRAPH
-from stopwatch_control.trainer import HAS_TORCH
+from stopwatch_control.data import episodes_to_training_samples, load_stopwatch_v1_jsonl
+from stopwatch_control.evaluator import evaluate_halt_replay
+from stopwatch_control.trainer import HAS_TORCH, TrainConfig, train_counterfactual_monitor
+from stopwatch_control.universal_monitor import DEFAULT_UNIVERSAL_CHECKPOINT
 
 
 def _cmd_info() -> None:
@@ -17,15 +20,40 @@ def _cmd_info() -> None:
         json.dumps(
             {
                 "package": "stopwatch-control",
-                "version": "0.2.0",
-                "spec": "V5 (Fixed-Bet Selective Auditing + EVSI/Dollar + 4-Cell Joint Monitor)",
+                "version": "0.3.0",
+                "spec": "V5 (Pretrained Universal 4-Head GRU + Bayes Cost-to-Harm + Fixed-Bet Kelly-CACA + EVSI)",
                 "torch_available": HAS_TORCH,
                 "langgraph_available": HAS_LANGGRAPH,
+                "pretrained_universal_bundled": DEFAULT_UNIVERSAL_CHECKPOINT.exists(),
                 "actions": ["CONTINUE", "HALT(sigma*)", "REDIRECT_<=1"],
             },
             indent=2,
         )
     )
+
+
+def _cmd_train(traces: str, out: str, epochs: int) -> None:
+    eps = load_stopwatch_v1_jsonl(Path(traces), workflow="custom")
+    samples = episodes_to_training_samples(eps)
+    _, metrics = train_counterfactual_monitor(
+        samples,
+        config=TrainConfig(emb_dim=384, hidden_dim=96, num_layers=2, epochs=epochs, encoder_type="hash"),
+        save_path=Path(out),
+    )
+    print(json.dumps({"trained_episodes": len(eps), "saved_to": out, "metrics": metrics}, indent=2))
+
+
+def _cmd_eval(traces: str, budget_eps: float, checkpoint: str | None) -> None:
+    import stopwatch_control as sw
+
+    eps = load_stopwatch_v1_jsonl(Path(traces), workflow="custom")
+    ctrl = sw.wrap(
+        budget_eps=budget_eps,
+        checkpoint_path=checkpoint,
+        force_live_for_testing=True,
+    )
+    res = evaluate_halt_replay(eps, ctrl)
+    print(json.dumps({"evaluated_episodes": len(eps), "budget_eps": budget_eps, "replay": res}, indent=2))
 
 
 def _cmd_hook(event: str, db: str) -> None:
@@ -70,6 +98,16 @@ def main() -> None:
     p_inst.add_argument("--target", choices=["claude-code", "codex"], default="claude-code")
     p_inst.add_argument("--db", default="stopwatch_hooks.db")
 
+    p_train = sub.add_parser("train", help="Train a lightweight STOPWATCH monitor on JSONL agent traces")
+    p_train.add_argument("--traces", required=True, help="Path to JSONL trace file")
+    p_train.add_argument("--out", default="stopwatch_custom.pt", help="Output checkpoint path")
+    p_train.add_argument("--epochs", type=int, default=8)
+
+    p_eval = sub.add_parser("eval", help="Run exact prefix-measurable offline replay evaluation on JSONL traces")
+    p_eval.add_argument("--traces", required=True, help="Path to JSONL trace file")
+    p_eval.add_argument("--budget-eps", type=float, default=0.03)
+    p_eval.add_argument("--checkpoint", default=None, help="Path to checkpoint or 'pretrained'")
+
     args = parser.parse_args()
     if args.cmd == "info":
         _cmd_info()
@@ -77,6 +115,10 @@ def main() -> None:
         _cmd_hook(args.event, args.db)
     elif args.cmd == "install-hooks":
         _cmd_install_hooks(args.target, args.db)
+    elif args.cmd == "train":
+        _cmd_train(args.traces, args.out, args.epochs)
+    elif args.cmd == "eval":
+        _cmd_eval(args.traces, args.budget_eps, args.checkpoint)
 
 
 if __name__ == "__main__":

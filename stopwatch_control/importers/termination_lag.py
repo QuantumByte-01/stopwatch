@@ -182,9 +182,15 @@ def load_termination_lag_parquet_split(
         # Build strictly observable step sequence aligned with step_patch_ids
         n_steps = max(len(step_patch_ids), len(parsed_traj))
         obs_steps: List[Dict[str, object]] = []
+        last_seen_pid: Optional[str] = None
         for s_idx in range(n_steps):
-            pid_obj = step_patch_ids[s_idx] if s_idx < len(step_patch_ids) else None
-            pid_s = str(pid_obj) if pid_obj is not None else None
+            if s_idx < len(step_patch_ids):
+                pid_obj = step_patch_ids[s_idx]
+                pid_s = str(pid_obj) if pid_obj is not None else None
+                last_seen_pid = pid_s
+            else:
+                # Final submit turn has no new proxy-captured diff: carry forward final_patch_id (or last seen)
+                pid_s = str(final_pid) if final_pid is not None else last_seen_pid
             ptxt = ""
             dep_rm = 0
             if pid_s is not None and (iid, pid_s) in patch_lookup:

@@ -11,7 +11,11 @@ import numpy as np
 import pytest
 
 import stopwatch_control as sw
-from stopwatch_control.importers import load_termination_lag_jsonl, split_by_issue_id
+from stopwatch_control.importers import (
+    load_termination_lag_jsonl,
+    load_termination_lag_parquet_split,
+    split_by_issue_id,
+)
 from stopwatch_control.trainer import HAS_TORCH
 
 
@@ -192,3 +196,62 @@ def test_v09_v10_profiler_demo_cli_and_termination_lag_importer(tmp_path: Path):
     cal_ids = {e.issue_id for e in cal}
     te_ids = {e.issue_id for e in te}
     assert tr_ids.isdisjoint(cal_ids) and tr_ids.isdisjoint(te_ids) and cal_ids.isdisjoint(te_ids)
+
+
+def test_termination_lag_dual_parquet_importer(tmp_path: Path):
+    pyarrow = pytest.importorskip("pyarrow")
+    pq = pytest.importorskip("pyarrow.parquet")
+
+    p_tbl = pyarrow.table(
+        {
+            "instance_id": ["sympy__1", "sympy__1"],
+            "patch_id": ["p1", "p2"],
+            "patch": ["diff --git a/x.py\n+fix", "diff --git a/x.py\n+broken"],
+            "resolved": [True, False],
+            "dependency_files_removed": [0, 3],
+        }
+    )
+    t_tbl = pyarrow.table(
+        {
+            "instance_id": ["sympy__1"],
+            "model": ["qwen3-coder-30b"],
+            "benchmark": ["swe-bench-verified"],
+            "framework": ["openhands"],
+            "run": ["r0"],
+            "first_edit": [2],
+            "first_correct": [2],
+            "stop": [3],
+            "finished": [True],
+            "resolved": [False],
+            "step_patch_ids": [[None, "p1", "p2"]],
+            "final_patch_id": ["p2"],
+            "task_prompt": ["Fix bug"],
+            "trajectory": [
+                json.dumps(
+                    [
+                        {"step": 1, "message": "read", "tool_calls": [{"tool": "bash"}], "observations": ["ok"]},
+                        {"step": 2, "message": "edit", "tool_calls": [{"tool": "file_editor"}], "observations": ["passed"]},
+                        {"step": 3, "message": "refactor", "tool_calls": [{"tool": "file_editor"}], "observations": ["failed"]},
+                    ]
+                )
+            ],
+            "trajectory_complete": [True],
+        }
+    )
+    p_file = tmp_path / "patches.parquet"
+    t_file = tmp_path / "trajectories.parquet"
+    pq.write_table(p_tbl, p_file)
+    pq.write_table(t_tbl, t_file)
+
+    eps = load_termination_lag_parquet_split(t_file, p_file)
+    assert len(eps) == 1
+    ep = eps[0]
+    assert ep.has_stripped_deps is True
+    assert ep.complete_logs is True
+    assert ep.sealed_patch_grades == {"p1": True, "p2": False}
+    for st in ep.observable_steps:
+        assert "resolved" not in st
+        assert "first_correct" not in st
+        assert "stop" not in st
+    assert ep.observable_steps[1]["patch_id"] == "p1"
+    assert ep.observable_steps[2]["dependency_files_removed"] == 3

@@ -104,6 +104,138 @@ def load_termination_lag_jsonl(
     return out
 
 
+def load_termination_lag_parquet_split(
+    trajectories_parquet: str | Path,
+    patches_parquet: str | Path,
+    max_episodes: Optional[int] = None,
+) -> List[TerminationLagEpisode]:
+    """Load an official `musacim/termination-lag-trajectories` dual-parquet split.
+
+    Strictly isolates sealed official patch grades (`resolved`, `first_correct`, `stop`)
+    from `observable_steps`, flags patches where dependency files were stripped, and
+    supports both full-log rows and patch-only rows (when `trajectory` is null/partial).
+    """
+    import pyarrow.parquet as pq
+
+    p_path = Path(patches_parquet)
+    t_path = Path(trajectories_parquet)
+    if not t_path.exists() or not p_path.exists():
+        raise FileNotFoundError(f"Missing parquet files: {t_path} or {p_path}")
+
+    # Build lookup: (instance_id, patch_id) -> (patch_text, resolved, deps_removed)
+    p_cols = ["instance_id", "patch_id", "patch", "resolved", "dependency_files_removed"]
+    p_tbl = pq.read_table(p_path, columns=p_cols).to_pydict()
+    patch_lookup: Dict[Tuple[str, str], Tuple[str, Optional[bool], int]] = {}
+    for i in range(len(p_tbl["instance_id"])):
+        iid = str(p_tbl["instance_id"][i])
+        pid = str(p_tbl["patch_id"][i])
+        ptxt = str(p_tbl["patch"][i] or "")
+        res_raw = p_tbl["resolved"][i]
+        res_val = bool(res_raw) if res_raw is not None else None
+        dep_rm = int(p_tbl["dependency_files_removed"][i] or 0)
+        patch_lookup[(iid, pid)] = (ptxt, res_val, dep_rm)
+
+    t_tbl = pq.read_table(t_path).to_pydict()
+    n_rows = len(t_tbl["instance_id"])
+    limit = min(n_rows, max_episodes) if max_episodes is not None else n_rows
+    out: List[TerminationLagEpisode] = []
+
+    for i in range(limit):
+        iid = str(t_tbl["instance_id"][i])
+        model = str(t_tbl["model"][i]) if "model" in t_tbl else "unknown"
+        benchmark = str(t_tbl["benchmark"][i]) if "benchmark" in t_tbl else "swe-bench"
+        framework = str(t_tbl["framework"][i]) if "framework" in t_tbl else "unknown"
+        run_tag = str(t_tbl["run"][i]) if "run" in t_tbl else f"run_{i}"
+        setting = f"{model}__{framework}__{benchmark}"
+        run_id = f"{setting}::{iid}::{run_tag}"
+
+        step_patch_ids = list(t_tbl["step_patch_ids"][i] or [])
+        final_pid = t_tbl["final_patch_id"][i] if "final_patch_id" in t_tbl else None
+        traj_raw = t_tbl["trajectory"][i] if "trajectory" in t_tbl else None
+        traj_complete = bool(t_tbl["trajectory_complete"][i]) if "trajectory_complete" in t_tbl else False
+
+        parsed_traj: List[Dict[str, object]] = []
+        if isinstance(traj_raw, str) and traj_raw.strip():
+            try:
+                loaded = json.loads(traj_raw)
+                if isinstance(loaded, list):
+                    parsed_traj = [x for x in loaded if isinstance(x, dict)]
+            except json.JSONDecodeError:
+                parsed_traj = []
+        elif isinstance(traj_raw, list):
+            parsed_traj = [x for x in traj_raw if isinstance(x, dict)]
+
+        # Collect sealed grades for every distinct patch referenced by this run
+        sealed_grades: Dict[str, Optional[bool]] = {}
+        has_stripped = False
+        all_pids = [p for p in step_patch_ids if p is not None]
+        if final_pid is not None:
+            all_pids.append(final_pid)
+        for pid in all_pids:
+            pid_s = str(pid)
+            if pid_s not in sealed_grades and (iid, pid_s) in patch_lookup:
+                _, res_val, dep_rm = patch_lookup[(iid, pid_s)]
+                sealed_grades[pid_s] = res_val
+                if dep_rm > 0:
+                    has_stripped = True
+
+        # Build strictly observable step sequence aligned with step_patch_ids
+        n_steps = max(len(step_patch_ids), len(parsed_traj))
+        obs_steps: List[Dict[str, object]] = []
+        for s_idx in range(n_steps):
+            pid_obj = step_patch_ids[s_idx] if s_idx < len(step_patch_ids) else None
+            pid_s = str(pid_obj) if pid_obj is not None else None
+            ptxt = ""
+            dep_rm = 0
+            if pid_s is not None and (iid, pid_s) in patch_lookup:
+                ptxt, _, dep_rm = patch_lookup[(iid, pid_s)]
+
+            raw_s = parsed_traj[s_idx] if s_idx < len(parsed_traj) else {}
+            obs_steps.append(
+                {
+                    "step_idx": s_idx + 1,
+                    "message": str(raw_s.get("message", "") or ""),
+                    "reasoning": str(raw_s.get("reasoning", "") or ""),
+                    "tool_calls": raw_s.get("tool_calls", []) or [],
+                    "observations": raw_s.get("observations", []) or [],
+                    "patch_id": pid_s,
+                    "patch_len": len(ptxt),
+                    "patch_text": ptxt[:4000],
+                    "dependency_files_removed": dep_rm,
+                }
+            )
+
+        # Sealed episode-level labels stored ONLY inside metadata['sealed_episode']
+        sealed_ep = {
+            "first_edit": t_tbl["first_edit"][i] if "first_edit" in t_tbl else None,
+            "first_correct": t_tbl["first_correct"][i] if "first_correct" in t_tbl else None,
+            "stop": t_tbl["stop"][i] if "stop" in t_tbl else n_steps,
+            "finished": bool(t_tbl["finished"][i]) if "finished" in t_tbl else False,
+            "resolved": bool(t_tbl["resolved"][i]) if "resolved" in t_tbl else False,
+            "final_patch_id": str(final_pid) if final_pid is not None else None,
+        }
+
+        out.append(
+            TerminationLagEpisode(
+                issue_id=iid,
+                run_id=run_id,
+                setting=setting,
+                model=model,
+                framework=framework,
+                benchmark=benchmark,
+                observable_steps=obs_steps,
+                sealed_patch_grades=sealed_grades,
+                has_stripped_deps=has_stripped,
+                complete_logs=traj_complete and (len(parsed_traj) >= len(step_patch_ids)),
+                metadata={
+                    "task_prompt": str(t_tbl["task_prompt"][i] or "")[:2000] if "task_prompt" in t_tbl else "",
+                    "sealed_episode": sealed_ep,
+                },
+            )
+        )
+    return out
+
+
 def split_by_issue_id(
     episodes: Sequence[TerminationLagEpisode],
     train_frac: float = 0.60,

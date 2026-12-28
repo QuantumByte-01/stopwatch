@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "stopwatch-control"
-version = "1.0.0"
+version = "1.0.1"
 description = "Drop-in risk-controlled supervision plugin (CONTINUE / HALT / REDIRECT) for coding and research LLM agents."
 readme = "README.md"
 license = {text = "MIT"}

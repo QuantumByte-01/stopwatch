@@ -21,7 +21,7 @@ def _cmd_info() -> None:
         json.dumps(
             {
                 "package": "stopwatch-control",
-                "version": "1.0.0",
+                "version": "1.0.1",
                 "spec": "V1.0 (Neural Candidate Memory + Masked ABC + Bipartite Verify GNN + Offline IQL + Profiler)",
                 "torch_available": HAS_TORCH,
                 "langgraph_available": HAS_LANGGRAPH,

@@ -16,3 +16,5 @@ venv/
 *.onnx
 .env
 .DS_Store
+
+!stopwatch_control/assets/*.pt

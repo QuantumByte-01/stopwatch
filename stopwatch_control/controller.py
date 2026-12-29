@@ -179,17 +179,18 @@ class StopwatchController:
             )
 
         # Priority 2: VERIFY — Discriminative Evidence Acquisition (v0.6)
-        if self.config.verify_enabled and self.ckpts.unique_hash_count >= 2:
+        if self.config.verify_enabled and self.ckpts.unique_nonempty_hash_count >= 2:
             verify_voi = float(scores.get("verify_voi", 0.0))
             delta_rerank = float(scores.get("delta_rerank", 0.0))
             delta_expand = float(scores.get("delta_expand", 0.0))
-            if verify_voi >= self.config.verify_voi_thresh and delta_rerank > delta_expand:
+            verify_test_id = (pred.verify_test_id or "").strip()
+            if verify_test_id and verify_voi >= self.config.verify_voi_thresh and delta_rerank > delta_expand:
                 cand_steps = tuple(sorted({s.step_idx for s in self.ckpts.history if s.artifact_text.strip()}))
                 if not live_authorized:
                     return ControlDecision(
                         action=ControlAction.CONTINUE,
                         step_idx=step.step_idx,
-                        verify_test_id=pred.verify_test_id,
+                        verify_test_id=verify_test_id,
                         verify_candidate_steps=cand_steps,
                         audit_requested=True,
                         audit_propensity=1.0,
@@ -201,7 +202,7 @@ class StopwatchController:
                 return ControlDecision(
                     action=ControlAction.VERIFY,
                     step_idx=step.step_idx,
-                    verify_test_id=pred.verify_test_id,
+                    verify_test_id=verify_test_id,
                     verify_candidate_steps=cand_steps,
                     audit_requested=bool(self._rng.random() < self.config.stage_b_audit_propensity),
                     audit_propensity=self.config.stage_b_audit_propensity,

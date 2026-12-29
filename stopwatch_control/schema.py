@@ -246,6 +246,10 @@ class CheckpointRingBuffer:
     def unique_hash_count(self) -> int:
         return len(self._seen_hashes)
 
+    @property
+    def unique_nonempty_hash_count(self) -> int:
+        return len({s.artifact_hash for s in self._snapshots if s.artifact_text.strip()})
+
     def consecutive_identical_streak(self) -> int:
         if not self._snapshots:
             return 0
@@ -264,13 +268,20 @@ class CheckpointRingBuffer:
         pool = nonempty if nonempty else self._snapshots
         if not pool:
             return None
-        if neural_scores is not None:
+        if neural_scores is not None and len(neural_scores) > 0:
+            # Propagate neural scores by artifact hash and never fall back to unscaled quality_score
+            hash_scores: Dict[str, float] = {}
+            for s in pool:
+                if s.step_idx in neural_scores:
+                    sc = float(neural_scores[s.step_idx])
+                    if s.artifact_hash not in hash_scores or sc > hash_scores[s.artifact_hash]:
+                        hash_scores[s.artifact_hash] = sc
             return max(
                 pool,
                 key=lambda s: (
                     int(s.verified_pass and not self.is_artifact_flaky(s.artifact_hash)),
                     int(s.verified_pass),
-                    float(neural_scores.get(s.step_idx, s.quality_score)),
+                    float(neural_scores[s.step_idx]) if s.step_idx in neural_scores else hash_scores.get(s.artifact_hash, 0.0),
                     s.step_idx,
                 ),
             )

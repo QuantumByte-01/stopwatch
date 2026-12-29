@@ -73,15 +73,26 @@ def build_masked_abc_targets(
     step_idx: int = 0,
     horizon: int = 1,
 ) -> ABCState:
-    """Construct exact (A, B, C) target from a frozen/out-of-fold selector f_theta."""
-    if len(cand_probs_t) == 0 or len(cand_grades_mt) == 0 or len(cand_grades_full) == 0:
-        return ABCState(step_idx=step_idx, horizon=horizon, a=0, b=0, c=0)
-    idx_a = int(np.argmax(np.asarray(cand_probs_t, dtype=np.float32)))
-    idx_b = int(np.argmax(np.asarray(cand_probs_th_masked_mt, dtype=np.float32)))
-    idx_c = int(np.argmax(np.asarray(cand_probs_th_full, dtype=np.float32)))
-    a = int(bool(cand_grades_mt[min(idx_a, len(cand_grades_mt) - 1)]))
-    b = int(bool(cand_grades_mt[min(idx_b, len(cand_grades_mt) - 1)]))
-    c = int(bool(cand_grades_full[min(idx_c, len(cand_grades_full) - 1)]))
+    """Construct exact (A, B, C) target from a frozen/out-of-fold selector f_theta.
+
+    Computes A, B, and C independently so empty initial memory M_t expanding to a
+    correct candidate in M_{t+h} correctly yields (0, 0, 1) rather than (0, 0, 0).
+    """
+    a = 0
+    if len(cand_probs_t) > 0 and len(cand_grades_mt) > 0:
+        idx_a = int(np.argmax(np.asarray(cand_probs_t, dtype=np.float32)))
+        a = int(bool(cand_grades_mt[min(idx_a, len(cand_grades_mt) - 1)]))
+
+    b = 0
+    if len(cand_probs_th_masked_mt) > 0 and len(cand_grades_mt) > 0:
+        idx_b = int(np.argmax(np.asarray(cand_probs_th_masked_mt, dtype=np.float32)))
+        b = int(bool(cand_grades_mt[min(idx_b, len(cand_grades_mt) - 1)]))
+
+    c = 0
+    if len(cand_probs_th_full) > 0 and len(cand_grades_full) > 0:
+        idx_c = int(np.argmax(np.asarray(cand_probs_th_full, dtype=np.float32)))
+        c = int(bool(cand_grades_full[min(idx_c, len(cand_grades_full) - 1)]))
+
     return ABCState(step_idx=step_idx, horizon=horizon, a=a, b=b, c=c)
 
 

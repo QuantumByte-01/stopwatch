@@ -74,6 +74,9 @@ from stopwatch_control.schema import (
 )
 
 
+POLICY_VERSION = "v1.0.2"
+
+
 def wrap(
     agent: Any = None,
     *,
@@ -92,7 +95,7 @@ def wrap(
     state_store = WorkflowStateStore(store)
     ckpt_id = str(checkpoint_path) if checkpoint_path is not None else "tier0"
     policy_sig = (
-        f"v0.3.1|eps={budget_eps:.6f}|alpha={alpha:.6f}|"
+        f"{POLICY_VERSION}|eps={budget_eps:.6f}|alpha={alpha:.6f}|"
         f"redir={int(allow_redirect)}|art={artifact_mode}|ckpt={ckpt_id}"
     )
     wkey = state_store.make_key(workflow_name, base_model, policy_sig=policy_sig)
@@ -137,6 +140,7 @@ def wrap(
 
 
 __all__ = [
+    "POLICY_VERSION",
     "wrap",
     "AgentStep",
     "ActionRecord",

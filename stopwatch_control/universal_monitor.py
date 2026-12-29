@@ -16,7 +16,7 @@ from typing import Dict, List, Optional, Tuple
 import numpy as np
 
 from stopwatch_control.monitors import MonitorPrediction
-from stopwatch_control.schema import AgentStep, CheckpointRingBuffer, FailureTemplate
+from stopwatch_control.schema import AgentStep, CheckpointRingBuffer, FailureTemplate, artifact_sha256
 
 try:
     import torch
@@ -200,28 +200,30 @@ class UniversalNeuralMonitor:
         step_text = f"{step.action.tool_name}: {thought_txt[:200]} {obs_txt[:250]} | draft: {draft_txt[:150]}"
         e_i = self._embed(step_text)
         ts = _norm_tokens(step_text)
-        nd = " ".join(re.findall(r"[a-z0-9_]+", draft_txt.lower()))
+        has_draft = bool(draft_txt.strip())
+        # Use exact normalized artifact hash so operator edits (`a < b` vs `a > b`) never collide
+        d_key = artifact_sha256(draft_txt, mode=checkpoints.artifact_mode) if has_draft else ""
 
         uncached_in = max(int(step.cost.uncached_write_tok), 0)
         cached_in = max(int(step.cost.cached_read_tok), 0)
         out_tok = max(int(step.cost.output_tok), 0)
         self._cum_tokens += float(uncached_in + cached_in + out_tok)
         if i == 0:
-            draft_changed = 1.0 if nd else 0.0
+            draft_changed = 1.0 if has_draft else 0.0
             self._streak = 0
             draft_osc = 0.0
             draft_osc3 = 0.0
         else:
-            draft_changed = 0.0 if (nd == self._drafts[-1]) else 1.0
-            if draft_changed == 0.0 and nd:
+            draft_changed = 0.0 if (d_key == self._drafts[-1]) else 1.0
+            if draft_changed == 0.0 and has_draft:
                 self._streak += 1
             else:
                 self._streak = 0
                 self._changes += 1
-            draft_osc = 1.0 if (i >= 2 and nd and nd == self._drafts[-2] and nd != self._drafts[-1]) else 0.0
-            draft_osc3 = 1.0 if (i >= 3 and nd and nd == self._drafts[-3] and nd != self._drafts[-1]) else 0.0
+            draft_osc = 1.0 if (i >= 2 and has_draft and d_key == self._drafts[-2] and d_key != self._drafts[-1]) else 0.0
+            draft_osc3 = 1.0 if (i >= 3 and has_draft and d_key == self._drafts[-3] and d_key != self._drafts[-1]) else 0.0
 
-        self._seen_drafts[nd] = self._seen_drafts.get(nd, 0) + 1
+        self._seen_drafts[d_key] = self._seen_drafts.get(d_key, 0) + 1
         has_err = float(step.status.is_error or step.observation.is_error or (step.status.exit_code != 0))
         self._errs += int(has_err > 0.5)
         if has_err > 0.5:
@@ -229,8 +231,8 @@ class UniversalNeuralMonitor:
         else:
             self._err_streak = 0
 
-        if step.status.tests_passed is True and bool(nd):
-            if i > 0 and nd == self._drafts[-1]:
+        if step.status.tests_passed is True and has_draft:
+            if i > 0 and d_key == self._drafts[-1]:
                 self._pass_streak += 1
             else:
                 self._pass_streak = 1
@@ -262,13 +264,13 @@ class UniversalNeuralMonitor:
                 budget_frac,
                 1.0 - budget_frac,
                 float(i + 1),
-                1.0 if nd else 0.0,
+                1.0 if has_draft else 0.0,
                 draft_changed,
                 float(self._streak),
                 float(self._streak) / float(i + 1),
                 float(self._changes) / float(i + 1),
                 draft_osc,
-                float(self._seen_drafts[nd] - 1) / float(i + 1),
+                float(self._seen_drafts[d_key] - 1) / float(i + 1),
                 float(len(self._seen_drafts)) / float(i + 1),
                 sim_lag1,
                 sim_lag2,
@@ -298,7 +300,7 @@ class UniversalNeuralMonitor:
         self._embs.append(e_i)
         self._feats.append(feat)
         self._tok_sets.append(ts)
-        self._drafts.append(nd)
+        self._drafts.append(d_key)
 
         with torch.no_grad():
             embs_t = torch.tensor(np.stack(self._embs)[None, :, :], dtype=torch.float32)
@@ -354,13 +356,13 @@ class UniversalNeuralMonitor:
         last_h = checkpoints.history[-1].artifact_hash if checkpoints.history else ""
         is_flaky_active = bool(last_h and checkpoints.is_artifact_flaky(last_h))
         req_pass = 3 if is_flaky_active else 2
-        verified_structural_halt = bool(step.status.tests_passed is True and bool(nd) and self._pass_streak >= req_pass)
-        # Prevent pretrained cost-to-harm threshold from halting on a brand-new unstabilized draft,
+        verified_structural_halt = bool(step.status.tests_passed is True and has_draft and self._pass_streak >= req_pass)
+        # Prevent pretrained cost-to-harm threshold from halting on any brand-new unstabilized/untested draft,
         # an explicit test failure, or a flaky patch without consecutive passes.
         suppress_thresh_halt = (
             (step.status.tests_passed is False)
             or (is_flaky_active and self._pass_streak < 3)
-            or (self._streak == 0 and step.step_idx <= 2)
+            or (self._streak == 0 and (step.step_idx <= 2 or step.status.tests_passed is not True))
         )
         effective_thresh = float("inf") if suppress_thresh_halt else wf_thresh
         return MonitorPrediction(

@@ -374,9 +374,13 @@ class NeuralCheckpointSelectorRuntime:
             probs = out["cand_probs"][0].cpu().numpy()
             p_exists = float(torch.sigmoid(out["exists_logit"][0]).item())
 
-        score_map: Dict[int, float] = {
-            c.step_idx: float(probs[idx]) for idx, c in enumerate(self.candidates)
-        }
+        score_map: Dict[int, float] = {}
+        for idx, c in enumerate(self.candidates):
+            p_val = float(probs[idx])
+            score_map[c.step_idx] = p_val
+            for snap in ckpts.history:
+                if snap.artifact_hash == c.artifact_hash:
+                    score_map[snap.step_idx] = p_val
         best = ckpts.best_checkpoint(neural_scores=score_map)
         if best is None or not best.artifact_text.strip():
             return None, None, score_map, p_exists

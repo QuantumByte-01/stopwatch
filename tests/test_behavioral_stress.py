@@ -274,36 +274,72 @@ def test_context_compaction_mid_run_cache_accounting():
         assert d1.action != ControlAction.HALT
 
 
+def _train_tiny_synthetic_gnn():
+    """Train a tiny deterministic CandidateTestBipartiteGNN where t_cheap separates c0 vs c1."""
+    import torch
+    import torch.nn.functional as F
+
+    torch.manual_seed(0)
+    gnn = CandidateTestBipartiteGNN(in_dim=8, d_model=16, num_layers=2)
+    opt = torch.optim.Adam(gnn.parameters(), lr=3e-2)
+    # Candidate 0 = [+1, 0, ...], Candidate 1 = [-1, 0, ...]
+    # Test 0 (cheap, discriminative) = [+1, 0, ...]; Test 1 (expensive, uninformative) = [0, +1, ...]
+    cand_f = torch.zeros((2, 8), dtype=torch.float32)
+    cand_f[0, 0] = 1.0
+    cand_f[1, 0] = -1.0
+    test_f = torch.zeros((2, 8), dtype=torch.float32)
+    test_f[0, 0] = 1.0
+    test_f[1, 1] = 1.0
+    obs_m = torch.zeros((2, 2), dtype=torch.float32)
+    # c0 passes t_cheap, c1 fails t_cheap; t_expensive is symmetric/ambiguous
+    targets = torch.tensor([[1.0, 0.5], [0.0, 0.5]], dtype=torch.float32)
+    gnn.train()
+    for _ in range(120):
+        logits = gnn(cand_f, test_f, obs_m)
+        loss = F.binary_cross_entropy_with_logits(logits, targets)
+        opt.zero_grad()
+        loss.backward()
+        opt.step()
+    gnn.eval()
+    return gnn, cand_f, test_f, obs_m
+
+
 def test_verify_action_end_to_end_via_controller():
-    """CandidateTestBipartiteGNN + compute_test_voi drives ControlAction.VERIFY through StopwatchController."""
+    """Real trained CandidateTestBipartiteGNN outputs drive ControlAction.VERIFY (zero hardcoded probs)."""
     if not HAS_TORCH:
         pytest.skip("PyTorch required for CandidateTestBipartiteGNN")
 
-    gnn = CandidateTestBipartiteGNN(in_dim=8, d_model=16, num_layers=2)
+    gnn, cand_f, test_f, obs_m = _train_tiny_synthetic_gnn()
     mat = CandidateTestMatrix.empty(["c1", "c2"], ["t_cheap", "t_expensive"], test_costs=[0.001, 0.05])
-    # Both candidates unobserved on both tests
-    cand_feats = np.ones((2, 8), dtype=np.float32)
-    test_feats = np.ones((2, 8), dtype=np.float32)
-    import torch
-
-    pass_probs = gnn.predict_proba(
-        torch.tensor(cand_feats),
-        torch.tensor(test_feats),
-        torch.tensor(mat.matrix, dtype=torch.float32),
-    )
+    pass_probs = gnn.predict_proba(cand_f, test_f, obs_m)
     assert pass_probs.shape == (2, 2)
-    # Use sharply discriminative probabilities to guarantee positive VOI for t_cheap
-    disc_probs = np.array([[0.98, 0.95], [0.02, 0.05]], dtype=np.float64)
-    rec = recommend_verify_test(mat, cand_probs=[0.5, 0.5], pass_prob_matrix=disc_probs, value_per_solve=1.0, min_voi=0.02)
+
+    rec = recommend_verify_test(mat, cand_probs=[0.5, 0.5], pass_prob_matrix=pass_probs, value_per_solve=1.0, min_voi=0.02)
     assert rec is not None
     test_id, voi, _ent = rec
     assert test_id == "t_cheap" and voi > 0.02
 
+    # Neutralizing GNN outputs to constant 0.5 MUST eliminate VOI and suppress VERIFY
+    neutral_rec = recommend_verify_test(
+        mat, cand_probs=[0.5, 0.5], pass_prob_matrix=np.full_like(pass_probs, 0.5), value_per_solve=1.0, min_voi=0.02
+    )
+    assert neutral_rec is None
+
     class _VerifyMonitor:
+        def __init__(self, probs_mat: np.ndarray) -> None:
+            self.probs_mat = probs_mat
+
         def reset(self) -> None:
             pass
 
         def predict(self, step: AgentStep, ckpts: CheckpointRingBuffer) -> MonitorPrediction:
+            r = (
+                recommend_verify_test(
+                    mat, cand_probs=[0.5, 0.5], pass_prob_matrix=self.probs_mat, value_per_solve=1.0, min_voi=0.02
+                )
+                if ckpts.unique_nonempty_hash_count >= 2
+                else None
+            )
             return MonitorPrediction(
                 p_correct_halt=0.4,
                 expected_gain_continue=0.5,
@@ -312,14 +348,14 @@ def test_verify_action_end_to_end_via_controller():
                 est_rem_cost_usd=0.05,
                 pred_sigma=0.2,
                 template=FailureTemplate.VERIFICATION_LOOP,
-                verify_voi=voi if ckpts.unique_hash_count >= 2 else 0.0,
-                delta_rerank=0.35 if ckpts.unique_hash_count >= 2 else 0.0,
+                verify_voi=float(r[1]) if r else 0.0,
+                delta_rerank=float(r[1] + 0.1) if r else 0.0,
                 delta_expand=0.05,
-                verify_test_id=test_id if ckpts.unique_hash_count >= 2 else None,
+                verify_test_id=r[0] if r else None,
             )
 
     # Stage A shadow -> CONTINUE with STAGE_A_SHADOW_VERIFY_PROPOSAL
-    ctrl_shadow = _make_ctrl(_VerifyMonitor(), verify_enabled=True, force_live=False)
+    ctrl_shadow = _make_ctrl(_VerifyMonitor(pass_probs), verify_enabled=True, force_live=False)
     ctrl_shadow.observe_step(_step(1, "diff cand_1", args_text="edit_1"))
     d_sh = ctrl_shadow.observe_step(_step(2, "diff cand_2", args_text="edit_2"))
     assert d_sh.action == ControlAction.CONTINUE
@@ -328,13 +364,19 @@ def test_verify_action_end_to_end_via_controller():
     assert d_sh.verify_candidate_steps == (1, 2)
 
     # Stage B live -> VERIFY with exact test_id and candidate steps
-    ctrl_live = _make_ctrl(_VerifyMonitor(), verify_enabled=True, force_live=True)
+    ctrl_live = _make_ctrl(_VerifyMonitor(pass_probs), verify_enabled=True, force_live=True)
     ctrl_live.observe_step(_step(1, "diff cand_1", args_text="edit_1"))
     d_lv = ctrl_live.observe_step(_step(2, "diff cand_2", args_text="edit_2"))
     assert d_lv.action == ControlAction.VERIFY
     assert d_lv.verify_test_id == "t_cheap"
     assert d_lv.verify_candidate_steps == (1, 2)
     assert d_lv.scores["verify_voi"] == pytest.approx(voi)
+
+    # Stage B live with neutralized GNN predictions -> MUST NOT trigger VERIFY
+    ctrl_neutral = _make_ctrl(_VerifyMonitor(np.full_like(pass_probs, 0.5)), verify_enabled=True, force_live=True)
+    ctrl_neutral.observe_step(_step(1, "diff cand_1", args_text="edit_1"))
+    d_neu = ctrl_neutral.observe_step(_step(2, "diff cand_2", args_text="edit_2"))
+    assert d_neu.action != ControlAction.VERIFY
 
 
 def test_neural_checkpoint_scores_drive_commit_selection():
@@ -407,3 +449,144 @@ def test_shadow_to_live_distribution_shift_safety():
         d_alarm = ctrl.observe_step(_step(2, "diff c5"))
         assert d_alarm.action == ControlAction.CONTINUE
         assert d_alarm.audit_requested is True
+
+
+# ---------------------------------------------------------------------------
+# 9 Audit Regression Tests (v1.0.2 independent audit remediation)
+# ---------------------------------------------------------------------------
+
+def test_legacy_v031_certificate_invalidated_under_v102(tmp_path):
+    """A stored v0.3.1 certificate at eps=0.03 must NOT be reused by the changed v1.0.2 policy."""
+    db = tmp_path / "legacy.db"
+    store = sw.WorkflowStateStore(str(db))
+    cert = StagedCertifier(eps=0.03, alpha=0.05, n_candidates=1, u_max=1.0)
+    cert.certified[:] = True
+    cert.stage = "STAGE_B"
+    old_sig = f"v0.3.1|eps={0.03:.6f}|alpha={0.05:.6f}|redir=1|art=git_diff|ckpt=tier0"
+    store.save(store.make_key("swe", "m1", policy_sig=old_sig), cert)
+    store.close()
+
+    assert sw.POLICY_VERSION != "v0.3.1"
+    ctrl = sw.wrap(budget_eps=0.03, alpha=0.05, store=str(db), workflow_name="swe", base_model="m1")
+    assert not bool(np.any(ctrl.certifier.certified))
+    assert ctrl.certifier.stage == "STAGE_A"
+
+
+@pytest.mark.skipif(not HAS_TORCH, reason="Requires PyTorch")
+def test_pretrained_does_not_halt_on_first_untested_patch_at_step3():
+    """After 2 empty read-only steps, a brand-new untested patch at step 3 must NOT trigger HALT."""
+    mon = UniversalNeuralMonitor(use_hf_encoder=False)
+    ctrl = _make_ctrl(mon, force_live=True)
+    d1 = ctrl.observe_step(_step(1, "", args_text="ls", obs_text="parser.py", tests_passed=None))
+    d2 = ctrl.observe_step(_step(2, "", args_text="cat parser.py", obs_text="def parse(): pass", tests_passed=None))
+    d3 = ctrl.observe_step(_step(3, "diff --git a/parser.py b/parser.py\n+return x", args_text="edit", obs_text="written", tests_passed=None))
+    assert d1.action != ControlAction.HALT
+    assert d2.action != ControlAction.HALT
+    assert d3.action != ControlAction.HALT
+
+
+@pytest.mark.skipif(not HAS_TORCH, reason="Requires PyTorch")
+def test_operator_diff_lt_vs_gt_not_treated_as_identical():
+    """`return a < b` and `return a > b` must be distinct artifacts with reset pass streaks."""
+    mon = UniversalNeuralMonitor(use_hf_encoder=False)
+    ctrl = _make_ctrl(mon, force_live=True)
+    d1 = ctrl.observe_step(_step(1, "return a < b", args_text="edit_lt", obs_text="passed", tests_passed=True))
+    d2 = ctrl.observe_step(_step(2, "return a > b", args_text="edit_gt", obs_text="passed", tests_passed=True))
+    assert ctrl.ckpts.unique_nonempty_hash_count == 2
+    assert mon._pass_streak == 1
+    assert mon._streak == 0
+    assert d1.action != ControlAction.HALT
+    assert d2.action != ControlAction.HALT
+
+
+def test_repeated_low_scoring_candidate_cannot_override_best_neural_candidate():
+    """A repeated lower-scored candidate (missing from neural_scores at step 3) must NOT win via quality_score=0.5."""
+    buf = CheckpointRingBuffer(artifact_mode="git_diff")
+    buf.record(1, "diff candidate_A", verified_pass=False, quality_score=0.5)
+    buf.record(2, "diff candidate_B", verified_pass=False, quality_score=0.5)
+    buf.record(3, "diff candidate_B", verified_pass=False, quality_score=0.5)
+    best = buf.best_checkpoint(neural_scores={1: 0.40, 2: 0.30})
+    assert best is not None
+    assert best.step_idx == 1
+    assert best.artifact_text == "diff candidate_A"
+
+
+@pytest.mark.skipif(not HAS_TORCH, reason="Requires PyTorch")
+def test_neural_runtime_select_best_consistent_under_repeated_candidates():
+    """NeuralCheckpointSelectorRuntime maps neural probabilities consistently across repeated snapshots."""
+    mem = sw.NeuralCandidateMemory(emb_dim=64, scalar_dim=17, d_model=16, nhead=2, num_gru_layers=1)
+    rt = sw.NeuralCheckpointSelectorRuntime(model=mem, emb_dim=64, scalar_dim=17, artifact_mode="git_diff")
+    buf = CheckpointRingBuffer(artifact_mode="git_diff")
+    for idx, art in ((1, "diff A"), (2, "diff B"), (3, "diff B")):
+        buf.record(idx, art, verified_pass=False, quality_score=0.5)
+        rt.observe(_step(idx, art))
+    _b_step, _b_art, scores, _p = rt.select_best(_step(3, "diff B"), buf)
+    assert 2 in scores and 3 in scores
+    assert scores[2] == pytest.approx(scores[3])
+
+
+def test_abc_supervision_empty_initial_memory_expands_to_001():
+    """Empty M_t expanding to a correct solution in M_{t+h} must yield (A=0, B=0, C=1) -> '001'."""
+    st = sw.build_masked_abc_targets(
+        cand_probs_t=[],
+        cand_probs_th_masked_mt=[],
+        cand_probs_th_full=[0.2, 0.8],
+        cand_grades_mt=[],
+        cand_grades_full=[0, 1],
+        step_idx=1,
+        horizon=2,
+    )
+    assert (st.a, st.b, st.c) == (0, 0, 1)
+    assert st.label_str == "001"
+    assert st.delta_expand == 1
+    assert st.delta_rerank == 0
+
+
+def test_verify_blocked_with_only_one_nonempty_candidate():
+    """VERIFY must NOT fire when history contains an empty step plus only one non-empty candidate."""
+    class _AlwaysVerify:
+        def reset(self) -> None:
+            pass
+
+        def predict(self, step: AgentStep, ckpts: CheckpointRingBuffer) -> MonitorPrediction:
+            return MonitorPrediction(
+                0.3, 0.4, 0.1, 0.0, 0.05, 0.2, FailureTemplate.VERIFICATION_LOOP,
+                verify_voi=0.35, delta_rerank=0.45, delta_expand=0.05, verify_test_id="t1",
+            )
+
+    ctrl = _make_ctrl(_AlwaysVerify(), verify_enabled=True, force_live=True)
+    d1 = ctrl.observe_step(_step(1, ""))
+    d2 = ctrl.observe_step(_step(2, "diff single_candidate"))
+    assert d1.action != ControlAction.VERIFY
+    assert d2.action != ControlAction.VERIFY
+
+
+def test_verify_blocked_without_test_id():
+    """VERIFY must NOT fire when verify_test_id is None or empty/whitespace."""
+    for bad_id in (None, "", "   "):
+        class _NoTestIdVerify:
+            def reset(self) -> None:
+                pass
+
+            def predict(self, step: AgentStep, ckpts: CheckpointRingBuffer) -> MonitorPrediction:
+                return MonitorPrediction(
+                    0.3, 0.4, 0.1, 0.0, 0.05, 0.2, FailureTemplate.VERIFICATION_LOOP,
+                    verify_voi=0.35, delta_rerank=0.45, delta_expand=0.05, verify_test_id=bad_id,
+                )
+
+        ctrl = _make_ctrl(_NoTestIdVerify(), verify_enabled=True, force_live=True)
+        ctrl.observe_step(_step(1, "diff c1"))
+        d2 = ctrl.observe_step(_step(2, "diff c2"))
+        assert d2.action != ControlAction.VERIFY, f"VERIFY fired with bad test_id={bad_id!r}"
+
+
+@pytest.mark.skipif(not HAS_TORCH, reason="Requires PyTorch")
+def test_gnn_verify_fails_when_predictions_neutralized():
+    """Neutralizing a trained GNN's pass probabilities to 0.5 eliminates positive VOI completely."""
+    gnn, cand_f, test_f, obs_m = _train_tiny_synthetic_gnn()
+    mat = CandidateTestMatrix.empty(["c1", "c2"], ["t_cheap", "t_expensive"], test_costs=[0.001, 0.05])
+    real_probs = gnn.predict_proba(cand_f, test_f, obs_m)
+    rec_real = recommend_verify_test(mat, [0.5, 0.5], real_probs, value_per_solve=1.0, min_voi=0.02)
+    rec_flat = recommend_verify_test(mat, [0.5, 0.5], np.full_like(real_probs, 0.5), value_per_solve=1.0, min_voi=0.02)
+    assert rec_real is not None and rec_real[0] == "t_cheap"
+    assert rec_flat is None
